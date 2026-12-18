@@ -42,7 +42,32 @@ onBeforeUnmount(() => {
     </el-row>
     <el-row :gutter="16">
       <el-col :span="14"><el-card shadow="never"><template #header><div class="card-header"><strong>热门短链</strong><el-tag size="small" effect="plain">Top 10</el-tag></div></template><div ref="chartElement" class="traffic-chart"></div></el-card></el-col>
-      <el-col :span="10"><el-card shadow="never"><template #header><div class="card-header"><strong>最近短链</strong><el-tag size="small" type="info" effect="plain">{{ admin.links.length }} 条</el-tag></div></template><el-table :data="admin.links.slice(0, 5)" size="small"><el-table-column prop="code" label="短码" width="90"><template #default="scope"><el-tag effect="plain">{{ scope.row.code }}</el-tag></template></el-table-column><el-table-column prop="destination_url" label="目标地址" show-overflow-tooltip /><el-table-column label="状态" width="70"><template #default="scope"><el-tag :type="scope.row.active ? 'success' : 'info'" size="small">{{ scope.row.active ? '启用' : '停用' }}</el-tag></template></el-table-column></el-table><el-empty v-if="!admin.links.length" description="还没有短链" :image-size="70" /></el-card></el-col>
+      <el-col :span="10">
+        <el-card shadow="never">
+          <template #header>
+            <div class="card-header">
+              <strong>最近短链</strong>
+              <el-tag size="small" type="info" effect="plain">{{ admin.links.length }} 条</el-tag>
+            </div>
+          </template>
+          <el-table :data="admin.links.slice(0, 5)" size="small" :height="300">
+            <el-table-column prop="code" label="短码" width="90">
+              <template #default="scope">
+                <el-tag effect="plain">{{ scope.row.code }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="destination_url" label="目标地址" show-overflow-tooltip />
+            <el-table-column label="状态" width="70">
+              <template #default="scope">
+                <el-tag :type="scope.row.active ? 'success' : 'info'" size="small">{{ scope.row.active ? '启用' : '停用' }}</el-tag>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="还没有短链" :image-size="64" />
+            </template>
+          </el-table>
+        </el-card>
+      </el-col>
     </el-row>
   </div>
 </template>
