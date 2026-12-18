@@ -1,0 +1,124 @@
+package httpapi
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+
+	"shorturl/internal/model"
+)
+
+var codePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{2,64}$`)
+
+type linkResponse struct {
+	ID             uint         `json:"id"`
+	Code           string       `json:"code"`
+	ShortURL       string       `json:"short_url"`
+	DestinationURL string       `json:"destination_url"`
+	OwnerID        uint         `json:"owner_id"`
+	Active         bool         `json:"active"`
+	CreatedAt      time.Time    `json:"created_at"`
+	ExpiresAt      *time.Time   `json:"expires_at,omitempty"`
+	Rules          []model.Rule `json:"rules"`
+}
+
+func toLinkResponse(link model.Link, serverURL string) linkResponse {
+	var rules []model.Rule
+	_ = json.Unmarshal([]byte(link.RulesJSON), &rules)
+	if rules == nil {
+		rules = []model.Rule{}
+	}
+	return linkResponse{
+		ID:             link.ID,
+		Code:           link.Code,
+		ShortURL:       strings.TrimRight(serverURL, "/") + "/" + link.Code,
+		DestinationURL: link.DestinationURL,
+		OwnerID:        link.OwnerID,
+		Active:         link.Active,
+		CreatedAt:      link.CreatedAt,
+		ExpiresAt:      link.ExpiresAt,
+		Rules:          rules,
+	}
+}
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, target any) bool {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return false
+	}
+	if err := json.Unmarshal(body, target); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return false
+	}
+	return true
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func writeError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]string{"error": message})
+}
+
+func validURL(value string) bool {
+	parsed, err := url.ParseRequestURI(value)
+	return err == nil && parsed.Host != "" && (parsed.Scheme == "http" || parsed.Scheme == "https")
+}
+
+func randomToken(size int) string {
+	buffer := make([]byte, size)
+	if _, err := rand.Read(buffer); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(buffer)
+}
+
+func randomCode(size int) string {
+	const alphabet = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	token := randomToken(size)
+	result := make([]byte, size)
+	for i := range result {
+		result[i] = alphabet[int(token[i])%len(alphabet)]
+	}
+	return string(result)
+}
+
+func clientIP(r *http.Request) string {
+	for _, header := range []string{"CF-Connecting-IP", "X-Real-IP", "X-Forwarded-For"} {
+		if value := strings.TrimSpace(strings.Split(r.Header.Get(header), ",")[0]); value != "" {
+			return value
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil {
+		return host
+	}
+	return r.RemoteAddr
+}
+
+func matchPattern(pattern, value string) bool {
+	if pattern == "" {
+		return false
+	}
+	if strings.HasPrefix(pattern, "/") && strings.HasSuffix(pattern, "/") {
+		expression, err := regexp.Compile(strings.TrimSuffix(strings.TrimPrefix(pattern, "/"), "/"))
+		return err == nil && expression.MatchString(value)
+	}
+	return strings.Contains(strings.ToLower(value), strings.ToLower(pattern))
+}
+
+func marshalString(value any) string {
+	encoded, _ := json.Marshal(value)
+	return string(encoded)
+}

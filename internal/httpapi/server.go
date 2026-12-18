@@ -1,0 +1,118 @@
+package httpapi
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+	"shorturl/internal/cache"
+	"shorturl/internal/config"
+	"shorturl/internal/geo"
+	"shorturl/internal/model"
+	"shorturl/internal/store"
+)
+
+type Server struct {
+	config Config
+	store  *store.Store
+	cache  *cache.Cache
+	geo    *geo.Lookup
+	static http.Handler
+}
+
+type Config = config.Config
+
+type contextKey string
+
+const userContextKey contextKey = "user"
+
+func NewServer(cfg config.Config, database *store.Store, linkCache *cache.Cache) *Server {
+	return &Server{
+		config: cfg,
+		store:  database,
+		cache:  linkCache,
+		static: staticHandler(),
+	}
+}
+
+func (s *Server) SetGeo(lookup *geo.Lookup) {
+	s.geo = lookup
+}
+
+func (s *Server) Routes() http.Handler {
+	r := chi.NewRouter()
+	r.Use(s.requestID)
+	r.Get("/health", s.health)
+	r.Get("/admin", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/admin/", http.StatusMovedPermanently)
+	})
+	r.Handle("/admin/*", http.StripPrefix("/admin", s.static))
+	r.Route("/api", func(api chi.Router) {
+		api.Post("/auth/login", s.login)
+		api.With(s.requireAuth).Post("/auth/logout", s.logout)
+		api.With(s.requireAuth).Get("/auth/me", s.me)
+		api.With(s.requireAuth).Get("/links", s.listLinks)
+		api.With(s.requireAuth).Post("/links", s.createLink)
+		api.With(s.requireAuth).Put("/links/{id}", s.updateLink)
+		api.With(s.requireAuth).Delete("/links/{id}", s.deleteLink)
+		api.With(s.requireAuth).Get("/users", s.listUsers)
+		api.With(s.requireAuth).Post("/users", s.createUser)
+		api.With(s.requireAuth).Put("/users/{id}", s.updateUser)
+		api.With(s.requireAuth).Get("/api-keys", s.listAPIKeys)
+		api.With(s.requireAuth).Post("/api-keys", s.createAPIKey)
+		api.With(s.requireAuth).Delete("/api-keys/{id}", s.revokeAPIKey)
+		api.With(s.requireAuth).Get("/audit-logs", s.auditLogs)
+		api.With(s.requireAuth).Get("/access-logs", s.accessLogs)
+		api.With(s.requireAuth).Get("/stats", s.stats)
+		api.With(s.requireAuth).Get("/settings", s.settings)
+		api.With(s.requireAuth).Put("/settings", s.updateSettings)
+	})
+	r.Get("/{code}", s.redirect)
+	return r
+}
+
+func (s *Server) requestID(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Request-ID", randomToken(8))
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func staticHandler() http.Handler {
+	root := "./web/dist"
+	if _, err := os.Stat(root); err != nil {
+		root = "./web"
+	}
+	root = filepath.Clean(root)
+	fileServer := http.FileServer(http.Dir(root))
+	indexPath := filepath.Join(root, "index.html")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		relativePath := strings.TrimPrefix(filepath.Clean("/"+r.URL.Path), string(filepath.Separator))
+		filePath := filepath.Join(root, relativePath)
+		if info, err := os.Stat(filePath); err == nil && !info.IsDir() {
+			fileServer.ServeHTTP(w, r)
+			return
+		}
+		http.ServeFile(w, r, indexPath)
+	})
+}
+
+func (s *Server) audit(userID *uint, action, resourceType, resourceID, ip string, detail any) {
+	logEntry := model.AuditLog{
+		UserID:       userID,
+		Action:       action,
+		ResourceType: resourceType,
+		ResourceID:   resourceID,
+		IP:           ip,
+	}
+	if detail != nil {
+		logEntry.DetailJSON = marshalString(detail)
+	}
+	_ = s.store.DB.Create(&logEntry).Error
+}

@@ -1,0 +1,53 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { useAdminStore } from '../stores/admin'
+import { api, type Link } from '../api'
+import LinkFormDialog from './LinkFormDialog.vue'
+import TablePagination from './TablePagination.vue'
+
+const admin = useAdminStore()
+const dialogVisible = ref(false)
+const editingLink = ref<Link>()
+const currentPage = ref(1)
+const pageSize = ref(10)
+const pagedLinks = computed(() => admin.links.slice((currentPage.value - 1) * pageSize.value, currentPage.value * pageSize.value))
+
+watch(() => admin.links.length, () => { currentPage.value = 1 })
+
+function openCreate() {
+  editingLink.value = undefined
+  dialogVisible.value = true
+}
+
+function openEdit(link: Link) {
+  editingLink.value = link
+  dialogVisible.value = true
+}
+
+async function remove(link: Link) {
+  await ElMessageBox.confirm('删除后短链将立即失效，确认删除吗？', '删除短链', { type: 'warning' })
+  await api.delete('/links/' + link.id)
+  await admin.refresh()
+  ElMessage.success('短链已删除')
+}
+</script>
+
+<template>
+  <div class="page-view">
+    <el-card shadow="never">
+      <template #header><div class="card-header"><div><strong>短链列表</strong><el-text type="info" size="small">支持 GeoIP、UA 和 Referer 规则</el-text></div><el-button type="primary" @click="openCreate">新建短链</el-button></div></template>
+      <el-table :data="pagedLinks" v-loading="admin.loading" stripe>
+        <el-table-column prop="code" label="短码" width="130"><template #default="scope"><el-link :href="scope.row.short_url" target="_blank" type="primary">{{ scope.row.code }}</el-link></template></el-table-column>
+        <el-table-column prop="destination_url" label="目标地址" min-width="260" show-overflow-tooltip />
+        <el-table-column label="规则" width="90"><template #default="scope"><el-tag size="small" effect="plain">{{ scope.row.rules.length }} 条</el-tag></template></el-table-column>
+        <el-table-column label="状态" width="90"><template #default="scope"><el-tag :type="scope.row.active ? 'success' : 'info'" size="small">{{ scope.row.active ? '启用' : '停用' }}</el-tag></template></el-table-column>
+        <el-table-column prop="created_at" label="创建时间" width="180"><template #default="scope">{{ new Date(scope.row.created_at).toLocaleString('zh-CN') }}</template></el-table-column>
+        <el-table-column label="操作" width="150" fixed="right"><template #default="scope"><el-space><el-button link type="primary" @click="openEdit(scope.row)">编辑</el-button><el-button link type="danger" @click="remove(scope.row)">删除</el-button></el-space></template></el-table-column>
+        <template #empty><el-empty description="暂无短链" /></template>
+      </el-table>
+      <TablePagination v-model:current-page="currentPage" v-model:page-size="pageSize" :total="admin.links.length" />
+    </el-card>
+    <LinkFormDialog v-model="dialogVisible" :link="editingLink" @saved="editingLink = undefined" />
+  </div>
+</template>

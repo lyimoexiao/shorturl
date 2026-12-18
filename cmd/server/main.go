@@ -1,0 +1,53 @@
+package main
+
+import (
+	"context"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+
+	"shorturl/internal/cache"
+	"shorturl/internal/config"
+	"shorturl/internal/geo"
+	"shorturl/internal/httpapi"
+	"shorturl/internal/store"
+)
+
+func main() {
+	cfg := config.Load()
+	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
+		log.Fatal(err)
+	}
+	database, err := store.Open(filepath.Join(cfg.DataDir, "shorturl.db"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := database.Migrate(); err != nil {
+		log.Fatal(err)
+	}
+	if err := database.EnsureAdmin(cfg.AdminUsername, cfg.AdminPassword); err != nil {
+		log.Fatal(err)
+	}
+
+	geoLookup, err := geo.Open(cfg.GeoIPDB)
+	if err != nil {
+		log.Printf("geoip disabled: %v", err)
+	}
+	if geoLookup != nil {
+		defer geoLookup.Close()
+	}
+
+	if err := database.Cleanup(context.Background()); err != nil {
+		log.Printf("initial cleanup failed: %v", err)
+	}
+	go database.StartCleanupLoop(context.Background())
+
+	server := httpapi.NewServer(cfg, database, cache.New(5*time.Minute))
+	server.SetGeo(geoLookup)
+	log.Printf("shorturl listening on %s", cfg.ListenAddr)
+	if err := http.ListenAndServe(cfg.ListenAddr, server.Routes()); err != nil {
+		log.Fatal(err)
+	}
+}

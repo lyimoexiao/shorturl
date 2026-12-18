@@ -1,0 +1,268 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"shorturl/internal/model"
+)
+
+type linkRequest struct {
+	Code           string       `json:"code"`
+	DestinationURL string       `json:"destination_url"`
+	ExpiresAt      *time.Time   `json:"expires_at,omitempty"`
+	Active         *bool        `json:"active,omitempty"`
+	Rules          []model.Rule `json:"rules"`
+}
+
+func (s *Server) listLinks(w http.ResponseWriter, r *http.Request) {
+	query := s.store.DB.Order("id DESC")
+	if !isAdmin(currentUser(r)) {
+		query = query.Where("owner_id = ?", currentUser(r).ID)
+	}
+	var links []model.Link
+	if err := query.Find(&links).Error; err != nil {
+		writeError(w, http.StatusInternalServerError, "could not load links")
+		return
+	}
+	result := make([]linkResponse, 0, len(links))
+	for _, link := range links {
+		result = append(result, toLinkResponse(link, s.config.ServerURL))
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) createLink(w http.ResponseWriter, r *http.Request) {
+	var input linkRequest
+	if !decodeJSON(w, r, &input) {
+		return
+	}
+	if !validURL(input.DestinationURL) {
+		writeError(w, http.StatusBadRequest, "destination_url must be a valid http or https URL")
+		return
+	}
+
+	code := input.Code
+	if code == "" {
+		code = randomCode(7)
+	}
+	if !codePattern.MatchString(code) {
+		writeError(w, http.StatusBadRequest, "code must contain 2-64 letters, numbers, _ or -")
+		return
+	}
+	active := true
+	if input.Active != nil {
+		active = *input.Active
+	}
+	link := model.Link{
+		Code:           code,
+		DestinationURL: input.DestinationURL,
+		OwnerID:        currentUser(r).ID,
+		Active:         active,
+		ExpiresAt:      input.ExpiresAt,
+		RulesJSON:      marshalString(input.Rules),
+	}
+	if err := s.store.DB.Create(&link).Error; err != nil {
+		writeError(w, http.StatusConflict, "code already exists or link is invalid")
+		return
+	}
+	s.cache.Delete("link:" + link.Code)
+	s.audit(&link.OwnerID, "create", "link", link.Code, clientIP(r), map[string]any{"destination_url": link.DestinationURL})
+	writeJSON(w, http.StatusCreated, toLinkResponse(link, s.config.ServerURL))
+}
+
+func (s *Server) updateLink(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseUint(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid link id")
+		return
+	}
+	var input linkRequest
+	if !decodeJSON(w, r, &input) {
+		return
+	}
+	if !validURL(input.DestinationURL) {
+		writeError(w, http.StatusBadRequest, "destination_url must be a valid http or https URL")
+		return
+	}
+
+	var link model.Link
+	query := s.store.DB.Where("id = ?", id)
+	if !isAdmin(currentUser(r)) {
+		query = query.Where("owner_id = ?", currentUser(r).ID)
+	}
+	if err := query.First(&link).Error; err != nil {
+		writeError(w, http.StatusNotFound, "link not found")
+		return
+	}
+	code := link.Code
+	if input.Code != "" {
+		code = input.Code
+	}
+	if !codePattern.MatchString(code) {
+		writeError(w, http.StatusBadRequest, "invalid code")
+		return
+	}
+	active := link.Active
+	if input.Active != nil {
+		active = *input.Active
+	}
+	oldCode := link.Code
+	link.Code = code
+	link.DestinationURL = input.DestinationURL
+	link.ExpiresAt = input.ExpiresAt
+	link.Active = active
+	link.RulesJSON = marshalString(input.Rules)
+	if err := s.store.DB.Save(&link).Error; err != nil {
+		writeError(w, http.StatusConflict, "code already exists or link is invalid")
+		return
+	}
+	s.cache.Delete("link:" + oldCode)
+	s.cache.Delete("link:" + link.Code)
+	s.audit(&link.OwnerID, "update", "link", strconv.FormatUint(id, 10), clientIP(r), nil)
+	writeJSON(w, http.StatusOK, toLinkResponse(link, s.config.ServerURL))
+}
+
+func (s *Server) deleteLink(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	query := s.store.DB.Where("id = ?", id)
+	if !isAdmin(currentUser(r)) {
+		query = query.Where("owner_id = ?", currentUser(r).ID)
+	}
+	var link model.Link
+	if err := query.First(&link).Error; err != nil {
+		writeError(w, http.StatusNotFound, "link not found")
+		return
+	}
+	if err := s.store.DB.Delete(&link).Error; err != nil {
+		writeError(w, http.StatusInternalServerError, "could not delete link")
+		return
+	}
+	s.cache.Delete("link:" + link.Code)
+	s.audit(&link.OwnerID, "delete", "link", id, clientIP(r), nil)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) redirect(w http.ResponseWriter, r *http.Request) {
+	code := chi.URLParam(r, "code")
+	var link model.Link
+	if value, ok := s.cache.Get("link:" + code); ok {
+		link, _ = value.(model.Link)
+	} else {
+		if err := s.store.DB.Where("code = ?", code).First(&link).Error; err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		s.cache.Set("link:"+code, link)
+	}
+
+	target, allowed, country := s.resolveTarget(link, r)
+	status := http.StatusFound
+	if !link.Active || (link.ExpiresAt != nil && link.ExpiresAt.Before(time.Now())) {
+		allowed = false
+	}
+	if !allowed {
+		status = http.StatusForbidden
+		target = ""
+	}
+	s.recordAccess(link, r, status, target, country)
+	if target == "" {
+		http.Error(w, "link is unavailable", status)
+		return
+	}
+	http.Redirect(w, r, target, status)
+}
+
+func (s *Server) resolveTarget(link model.Link, r *http.Request) (string, bool, string) {
+	rules := parseRules(link.RulesJSON)
+	sort.SliceStable(rules, func(i, j int) bool { return rules[i].Priority > rules[j].Priority })
+	country := ""
+	if s.geo != nil {
+		country = s.geo.Country(clientIP(r))
+	}
+	target := link.DestinationURL
+	ua := r.UserAgent()
+	referrer := r.Referer()
+	uaHasAllow, uaAllowed := false, false
+	refHasAllow, refAllowed := false, false
+
+	for _, rule := range rules {
+		ruleType := strings.ToLower(rule.Type)
+		matched := false
+		switch ruleType {
+		case "geo":
+			matched = strings.EqualFold(rule.CountryCode, country)
+		case "ua":
+			matched = matchPattern(rule.Pattern, ua)
+		case "ref":
+			matched = matchPattern(rule.Pattern, referrer)
+		}
+		if ruleType == "ua" && strings.EqualFold(rule.Mode, "allow") {
+			uaHasAllow = true
+		}
+		if ruleType == "ref" && strings.EqualFold(rule.Mode, "allow") {
+			refHasAllow = true
+		}
+		if !matched {
+			continue
+		}
+		if ruleType == "ua" && strings.EqualFold(rule.Mode, "deny") {
+			return "", false, country
+		}
+		if ruleType == "ref" && strings.EqualFold(rule.Mode, "deny") {
+			return "", false, country
+		}
+		if ruleType == "ua" && strings.EqualFold(rule.Mode, "allow") {
+			uaAllowed = true
+		}
+		if ruleType == "ref" && strings.EqualFold(rule.Mode, "allow") {
+			refAllowed = true
+		}
+		if rule.TargetURL != "" && validURL(rule.TargetURL) {
+			target = rule.TargetURL
+		}
+	}
+	if uaHasAllow && !uaAllowed {
+		return "", false, country
+	}
+	if refHasAllow && !refAllowed {
+		return "", false, country
+	}
+	return target, true, country
+}
+
+func (s *Server) recordAccess(link model.Link, r *http.Request, status int, target, country string) {
+	entry := model.AccessLog{
+		LinkID:      link.ID,
+		Code:        link.Code,
+		Status:      status,
+		TargetURL:   target,
+		IP:          clientIP(r),
+		CountryCode: country,
+		UserAgent:   r.UserAgent(),
+		Referer:     r.Referer(),
+		CreatedAt:   time.Now(),
+	}
+	if user := currentUser(r); user.ID != 0 {
+		entry.UserID = &user.ID
+	}
+	_ = s.store.DB.Create(&entry).Error
+}
+
+func parseRules(value string) []model.Rule {
+	var rules []model.Rule
+	if value == "" {
+		return rules
+	}
+	_ = unmarshalJSON(value, &rules)
+	return rules
+}
+
+func unmarshalJSON(value string, target any) error {
+	return json.Unmarshal([]byte(value), target)
+}
