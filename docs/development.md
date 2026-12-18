@@ -182,6 +182,7 @@ docs/                       开发文档和项目规范
 - 访问记录早于 `access_retention_days` 会被删除。
 - 审计日志早于 `audit_retention_days` 会被删除。
 - 已过期的会话会被删除。
+- 管理员可在“系统设置 → 缓存与清理”中通过 `DELETE /api/access-logs` 或 `DELETE /api/audit-logs` 手动清空全部访问记录或操作审计，返回 `{"status":"ok","deleted":N}`；清理操作写入审计，清理操作审计后保留本次清理记录。
 
 插件存储：
 
@@ -382,6 +383,7 @@ Manifest 与插件包：
 - 统计接口热门短链数量由 `stats_top_links_limit` 控制（默认 10，范围 5–50）。
 - 访问记录写入开关、采样率和客户端 IP 来源由系统设置控制；关闭访问记录不会影响跳转。
 - 用户创建与密码修改的最小长度由 `password_min_length` 控制（默认 8，范围 8–64）。
+- 管理员可通过 `DELETE /api/access-logs` 与 `DELETE /api/audit-logs` 手动清空日志；两个接口均返回删除条数，清理访问记录写入 `resource_type = "access_log"` 审计，清理操作审计先清空旧记录再写入本次 `resource_type = "audit_log"` 审计。
 
 ### 6.8 用户删除的级联规则
 
@@ -436,7 +438,9 @@ Manifest 与插件包：
 | `POST /api/api-keys/{id}/revoke` | 已登录 | 撤销密钥 |
 | `DELETE /api/api-keys/{id}` | 已登录 | 仅允许删除已撤销密钥 |
 | `GET /api/access-logs` | 已登录 | 管理员全部，成员仅自己的短链；支持 `page` / `page_size` 服务端分页，以及 `code`、`status`、`ip`、`country_code`、`province`、`city`、`county`、`user_agent`、`referer`、`start_time`、`end_time` 组合筛选 |
+| `DELETE /api/access-logs` | 管理员 | 清理全部访问记录，返回删除条数并写入审计 |
 | `GET /api/audit-logs` | 管理员 | 支持 `page` / `page_size` 服务端分页，以及 `user_id`、`action`、`resource_type`、`resource_id`、`ip`、`start_time`、`end_time` 组合筛选 |
+| `DELETE /api/audit-logs` | 管理员 | 清理全部操作审计，返回删除条数并保留本次清理审计 |
 | `GET /api/geo/lookup` | 已登录 | 单个 `ip` 查询参数；返回国家地区、省市区县、ASN、网络组织与运营商；未配置 GeoIP 时返回 503 |
 | `GET /api/stats` | 已登录 | 管理员全部，成员仅自己短链 |
 | `GET /api/settings` | 管理员 | 返回全部运行时设置（字符串键值 map） |
@@ -522,7 +526,7 @@ Manifest 与插件包：
 | `SessionsView.vue` | 查看有效会话和强制注销；IP 可点击查看归属信息 |
 | `UsersView.vue` | 用户列表、新增/编辑弹窗、修改密码、删除 |
 | `CacheView.vue` | 缓存指标（含容量上限与 LRU 淘汰）、短链/插件解析条目表、刷新与清除 |
-| `SettingsView.vue` | 分区配置基础短链、缓存清理、探测默认值、访问会话安全与日志保留等全部运行时设置 |
+| `SettingsView.vue` | 分区配置基础短链、缓存清理、探测默认值、访问会话安全与日志保留等全部运行时设置；“缓存与清理”提供清理访问记录和清理操作审计按钮 |
 | `TablePagination.vue` | 统一 `el-pagination` 封装 |
 
 ### 9.5 短链表单与目标编辑

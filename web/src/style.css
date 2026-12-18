@@ -367,6 +367,26 @@ body {
   min-height: 32px;
 }
 
+.settings-cleanup-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  margin-bottom: 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: var(--el-border-radius-base);
+  background: var(--el-fill-color-extra-light);
+}
+
+.settings-cleanup-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
 .settings-actions {
   position: sticky;
   bottom: 0;

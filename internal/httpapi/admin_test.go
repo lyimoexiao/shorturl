@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,6 +39,11 @@ type statsTestResponse struct {
 		Code  string `json:"code"`
 		Count int64  `json:"count"`
 	} `json:"top_links"`
+}
+
+type clearLogsTestResponse struct {
+	Status  string `json:"status"`
+	Deleted int64  `json:"deleted"`
 }
 
 func TestParsePagination(t *testing.T) {
@@ -96,6 +102,103 @@ func TestLogHandlersReturnEmptyPaginatedArrays(t *testing.T) {
 				t.Fatalf("unexpected pagination metadata: %+v", response)
 			}
 		})
+	}
+}
+
+func TestClearLogsHandlers(t *testing.T) {
+	server := newTestServer(t)
+	db := server.store.DB
+	admin := createTestUser(t, db, "admin", "admin")
+	member := createTestUser(t, db, "member", "member")
+	link := createTestLink(t, db, "alpha", member.ID)
+
+	accessLogs := []model.AccessLog{
+		{LinkID: link.ID, Code: link.Code, Status: http.StatusFound},
+		{LinkID: link.ID, Code: link.Code, Status: http.StatusForbidden},
+	}
+	if err := db.Create(&accessLogs).Error; err != nil {
+		t.Fatalf("create access logs: %v", err)
+	}
+	auditLogs := []model.AuditLog{
+		{UserID: uintPointer(admin.ID), Action: "create", ResourceType: "link", ResourceID: link.Code},
+		{UserID: uintPointer(admin.ID), Action: "update", ResourceType: "link", ResourceID: link.Code},
+	}
+	if err := db.Create(&auditLogs).Error; err != nil {
+		t.Fatalf("create audit logs: %v", err)
+	}
+
+	memberAccessRequest := authorizedRequest(member, "/api/access-logs")
+	memberAccessRequest.Method = http.MethodDelete
+	memberAccessRecorder := serveHandler(t, server.clearAccessLogs, memberAccessRequest)
+	if memberAccessRecorder.Code != http.StatusForbidden {
+		t.Fatalf("expected member access-log clear to be forbidden, got %d", memberAccessRecorder.Code)
+	}
+	var accessCount int64
+	if err := db.Model(&model.AccessLog{}).Count(&accessCount).Error; err != nil {
+		t.Fatalf("count access logs: %v", err)
+	}
+	if accessCount != 2 {
+		t.Fatalf("forbidden clear changed access log count: %d", accessCount)
+	}
+
+	adminAccessRequest := authorizedRequest(admin, "/api/access-logs")
+	adminAccessRequest.Method = http.MethodDelete
+	adminAccessRecorder := serveHandler(t, server.clearAccessLogs, adminAccessRequest)
+	if adminAccessRecorder.Code != http.StatusOK {
+		t.Fatalf("unexpected access-log clear status %d: %s", adminAccessRecorder.Code, adminAccessRecorder.Body.String())
+	}
+	accessResult := decodeResponse[clearLogsTestResponse](t, adminAccessRecorder)
+	if accessResult.Status != "ok" || accessResult.Deleted != 2 {
+		t.Fatalf("unexpected access-log clear response: %+v", accessResult)
+	}
+	if err := db.Model(&model.AccessLog{}).Count(&accessCount).Error; err != nil {
+		t.Fatalf("count access logs: %v", err)
+	}
+	if accessCount != 0 {
+		t.Fatalf("expected access logs to be cleared, got %d", accessCount)
+	}
+	var accessAudit model.AuditLog
+	if err := db.Where("action = ? AND resource_type = ?", "clear", "access_log").First(&accessAudit).Error; err != nil {
+		t.Fatalf("load access-log clear audit: %v", err)
+	}
+	if accessAudit.UserID == nil || *accessAudit.UserID != admin.ID || !strings.Contains(accessAudit.DetailJSON, `"deleted":2`) {
+		t.Fatalf("unexpected access-log clear audit: %+v", accessAudit)
+	}
+
+	memberAuditRequest := authorizedRequest(member, "/api/audit-logs")
+	memberAuditRequest.Method = http.MethodDelete
+	memberAuditRecorder := serveHandler(t, server.clearAuditLogs, memberAuditRequest)
+	if memberAuditRecorder.Code != http.StatusForbidden {
+		t.Fatalf("expected member audit-log clear to be forbidden, got %d", memberAuditRecorder.Code)
+	}
+	var auditCount int64
+	if err := db.Model(&model.AuditLog{}).Count(&auditCount).Error; err != nil {
+		t.Fatalf("count audit logs: %v", err)
+	}
+	if auditCount != 3 {
+		t.Fatalf("forbidden clear changed audit log count: %d", auditCount)
+	}
+
+	adminAuditRequest := authorizedRequest(admin, "/api/audit-logs")
+	adminAuditRequest.Method = http.MethodDelete
+	adminAuditRecorder := serveHandler(t, server.clearAuditLogs, adminAuditRequest)
+	if adminAuditRecorder.Code != http.StatusOK {
+		t.Fatalf("unexpected audit-log clear status %d: %s", adminAuditRecorder.Code, adminAuditRecorder.Body.String())
+	}
+	auditResult := decodeResponse[clearLogsTestResponse](t, adminAuditRecorder)
+	if auditResult.Status != "ok" || auditResult.Deleted != 3 {
+		t.Fatalf("unexpected audit-log clear response: %+v", auditResult)
+	}
+	var remainingAudits []model.AuditLog
+	if err := db.Order("id ASC").Find(&remainingAudits).Error; err != nil {
+		t.Fatalf("load remaining audit logs: %v", err)
+	}
+	if len(remainingAudits) != 1 {
+		t.Fatalf("expected one audit entry for the clear action, got %d", len(remainingAudits))
+	}
+	clearAudit := remainingAudits[0]
+	if clearAudit.UserID == nil || *clearAudit.UserID != admin.ID || clearAudit.Action != "clear" || clearAudit.ResourceType != "audit_log" || !strings.Contains(clearAudit.DetailJSON, `"deleted":3`) {
+		t.Fatalf("unexpected audit-log clear audit: %+v", clearAudit)
 	}
 }
 

@@ -55,6 +55,21 @@ func (s *Server) accessLogs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
+func (s *Server) clearAccessLogs(w http.ResponseWriter, r *http.Request) {
+	current := currentUser(r)
+	if !isAdmin(current) {
+		writeError(w, http.StatusForbidden, "admin role required")
+		return
+	}
+	deleted, err := s.store.ClearAccessLogs(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not clear access logs")
+		return
+	}
+	s.audit(&current.ID, "clear", "access_log", "", s.clientIP(r), map[string]any{"deleted": deleted})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "deleted": deleted})
+}
+
 func (s *Server) accessLogScope(r *http.Request) *gorm.DB {
 	query := s.store.DB.WithContext(r.Context()).Model(&model.AccessLog{})
 	current := currentUser(r)

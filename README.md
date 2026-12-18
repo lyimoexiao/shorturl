@@ -24,6 +24,7 @@ ShortURL 是一个基于 Go 和 Vue 3 的短链管理系统，默认使用 SQLit
 - 支持访问记录按短码、状态码、IP、国家地区、省/直辖市、城市、区县、User-Agent、Referer 和时间范围组合筛选
 - 支持操作审计按操作用户、动作、资源类型、资源 ID、IP 和时间范围组合筛选；两类日志筛选表单均可折叠
 - 支持在“系统设置”中运行时配置短链、缓存、探测、访问日志、客户端 IP 来源（含自定义请求头）、会话、密码策略和日志保留时间
+- 支持在“系统设置 → 缓存与清理”中手动清理全部访问记录或操作审计
 - 支持 MaxMind `.mmdb` 数据，以及 GeoLite2-City、GeoCN 与 GeoLite2-ASN 合并后的单库查询
 - 提供 GitHub Actions CI，并在 `v*` tag 发布时生成跨平台压缩包和推送 `ghcr.io` 多架构 Docker 镜像
 
@@ -229,6 +230,8 @@ GeoCN 的行政区划名称数据来自 [xiangyuecn/AreaCity-JsSpider-StatsGov](
 
 缓存容量不足时优先清理过期条目，再按 LRU 淘汰最久未使用的条目；缓存页显示当前上限与淘汰次数。每个短链可在新建/编辑 Drawer 中单独设置缓存 TTL（0 表示跟随全局默认，范围 0-86400 秒），在跳转时会覆盖全局默认 TTL。
 
+“缓存与清理”区域提供“清理访问记录”和“清理操作审计”按钮，确认后永久删除对应全部数据；清理操作本身会写入操作审计，清理操作审计后保留本次清理记录。
+
 ## API
 
 - `POST /api/auth/login`
@@ -249,7 +252,9 @@ GeoCN 的行政区划名称数据来自 [xiangyuecn/AreaCity-JsSpider-StatsGov](
 - `POST /api/api-keys/{id}/revoke`
 - `DELETE /api/api-keys/{id}`
 - `GET /api/access-logs`（支持 `province`、`city`、`county` 等地域组合筛选）
+- `DELETE /api/access-logs`（管理员，清理全部访问记录并写入审计）
 - `GET /api/audit-logs`
+- `DELETE /api/audit-logs`（管理员，清理全部操作审计并保留本次清理记录）
 - `GET /api/geo/lookup?ip=...`（已登录，查询单个 IPv4/IPv6 的归属、ASN、运营商与网络组织；未加载 GeoIP 时返回 503）
 - `GET /api/stats`
 - `GET /api/settings`（管理员，返回全部运行时设置）

@@ -95,6 +95,21 @@ func (s *Server) auditLogs(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) clearAuditLogs(w http.ResponseWriter, r *http.Request) {
+	current := currentUser(r)
+	if !isAdmin(current) {
+		writeError(w, http.StatusForbidden, "admin role required")
+		return
+	}
+	deleted, err := s.store.ClearAuditLogs(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not clear audit logs")
+		return
+	}
+	s.audit(&current.ID, "clear", "audit_log", "", s.clientIP(r), map[string]any{"deleted": deleted})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "deleted": deleted})
+}
+
 func parseAuditLogFilters(query url.Values) (auditLogFilters, error) {
 	var filters auditLogFilters
 

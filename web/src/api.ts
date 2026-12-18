@@ -189,6 +189,11 @@ export interface ClearCacheResult {
   cleared: number
 }
 
+export interface ClearLogsResult {
+  status: string
+  deleted: number
+}
+
 export interface PluginFieldOption {
   label: string
   value: string

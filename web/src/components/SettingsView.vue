@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import { Delete } from '@element-plus/icons-vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
-import { api, type ClientIPSource, type SystemSettings } from '../api'
+import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
+import { api, type ClearLogsResult, type ClientIPSource, type SystemSettings } from '../api'
 import { useAdminStore } from '../stores/admin'
 
 interface SettingsFormModel extends Omit<SystemSettings, 'default_probe_status_codes'> {
@@ -10,6 +11,8 @@ interface SettingsFormModel extends Omit<SystemSettings, 'default_probe_status_c
 
 const admin = useAdminStore()
 const saving = ref(false)
+const clearingAccessLogs = ref(false)
+const clearingAuditLogs = ref(false)
 const formRef = ref<FormInstance>()
 const form = reactive<SettingsFormModel>(toFormModel(admin.settings))
 
@@ -236,6 +239,51 @@ async function save() {
   }
 }
 
+async function confirmClear(title: string, message: string) {
+  try {
+    await ElMessageBox.confirm(message, title, {
+      type: 'warning',
+      confirmButtonText: '清理',
+      cancelButtonText: '取消'
+    })
+  } catch {
+    return false
+  }
+  return true
+}
+
+async function clearAccessLogs() {
+  if (!await confirmClear(
+    '清理访问记录',
+    '将永久删除全部访问记录，且不可恢复；操作审计不会受影响。确认继续吗？'
+  )) return
+  clearingAccessLogs.value = true
+  try {
+    const response = await api.delete<ClearLogsResult>('/access-logs')
+    ElMessage.success(`已清理 ${response.data.deleted} 条访问记录`)
+  } catch (error: any) {
+    ElMessage.error(error?.response?.data?.error || '清理访问记录失败')
+  } finally {
+    clearingAccessLogs.value = false
+  }
+}
+
+async function clearAuditLogs() {
+  if (!await confirmClear(
+    '清理操作审计',
+    '将永久删除全部操作审计记录，且不可恢复；本次清理操作本身会保留一条审计记录。确认继续吗？'
+  )) return
+  clearingAuditLogs.value = true
+  try {
+    const response = await api.delete<ClearLogsResult>('/audit-logs')
+    ElMessage.success(`已清理 ${response.data.deleted} 条操作审计记录`)
+  } catch (error: any) {
+    ElMessage.error(error?.response?.data?.error || '清理操作审计失败')
+  } finally {
+    clearingAuditLogs.value = false
+  }
+}
+
 onMounted(async () => {
   try {
     await admin.loadSettings()
@@ -290,7 +338,7 @@ onMounted(async () => {
           <div class="settings-section-header">
             <div>
               <strong>缓存与清理</strong>
-              <el-text type="info" size="small">控制短链缓存有效期、容量上限以及后台清理任务周期</el-text>
+              <el-text type="info" size="small">控制短链缓存有效期、容量上限、后台清理任务周期，并支持手动清理日志</el-text>
             </div>
           </div>
         </template>
@@ -320,6 +368,34 @@ onMounted(async () => {
             </el-form-item>
           </el-col>
         </el-row>
+        <div class="settings-cleanup-actions">
+          <div class="settings-cleanup-copy">
+            <strong>手动清理</strong>
+            <el-text type="info" size="small">立即永久删除全部访问记录或操作审计，清理后不可恢复</el-text>
+          </div>
+          <el-space wrap>
+            <el-button
+              type="danger"
+              plain
+              :icon="Delete"
+              :loading="clearingAccessLogs"
+              :disabled="clearingAccessLogs || clearingAuditLogs"
+              @click="clearAccessLogs"
+            >
+              清理访问记录
+            </el-button>
+            <el-button
+              type="danger"
+              plain
+              :icon="Delete"
+              :loading="clearingAuditLogs"
+              :disabled="clearingAccessLogs || clearingAuditLogs"
+              @click="clearAuditLogs"
+            >
+              清理操作审计
+            </el-button>
+          </el-space>
+        </div>
       </el-card>
 
       <el-card shadow="never" class="settings-section">

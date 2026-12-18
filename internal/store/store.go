@@ -109,6 +109,20 @@ func (s *Store) Cleanup(ctx context.Context) error {
 	return s.DB.WithContext(ctx).Where("expires_at < ?", time.Now()).Delete(&model.Session{}).Error
 }
 
+func (s *Store) ClearAccessLogs(ctx context.Context) (int64, error) {
+	result := s.DB.WithContext(ctx).
+		Session(&gorm.Session{AllowGlobalUpdate: true}).
+		Delete(&model.AccessLog{})
+	return result.RowsAffected, result.Error
+}
+
+func (s *Store) ClearAuditLogs(ctx context.Context) (int64, error) {
+	result := s.DB.WithContext(ctx).
+		Session(&gorm.Session{AllowGlobalUpdate: true}).
+		Delete(&model.AuditLog{})
+	return result.RowsAffected, result.Error
+}
+
 func (s *Store) StartCleanupLoop(ctx context.Context) {
 	timer := time.NewTimer(s.cleanupInterval())
 	defer timer.Stop()

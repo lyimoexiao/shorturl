@@ -86,6 +86,7 @@
 - 短链更新/删除时清理插件解析缓存；全局清缓存必须同时清空短链缓存、插件解析缓存、所有插件运行时和 balancer 健康状态。
 - 删除用户后清理其短链对应缓存和 balancer 状态。
 - 设置修改、缓存清除、API Key 撤销/删除、会话强制注销、登录/退出都应留下审计记录。
+- 清理访问记录和清理操作审计仅管理员可执行，使用 `DELETE /api/access-logs` / `DELETE /api/audit-logs`，返回删除条数并写入审计；清理操作审计后保留本次清理记录。
 
 ### 2.6 并发与缓存
 
@@ -187,7 +188,7 @@
 - 查看操作审计详情：操作列“查看详情”按钮打开 `el-dialog`。
 - 查看 IP 归属信息：访问记录、操作审计和登录会话表格中的 IP 使用 `el-button link type="primary"`，点击后打开统一的 `IPLookupDialog.vue`（`el-dialog` + `el-descriptions`），展示 IP、国家地区、省/直辖市、城市、区县、ASN、运营商与网络组织；加载时使用 `v-loading`，失败时可重试，空归属使用 `el-empty` / `el-text` 说明，不弹出浏览器提示框、不在表格中展开原始字段。
 - 插件安装、升级：`el-dialog` + `el-upload`；插件配置：右侧 `el-drawer`；插件测试结果：`el-dialog` + 步骤表格；启用插件前用 `ElMessageBox.confirm` 展示权限清单；删除插件、清除插件缓存使用确认框。
-- 删除短链、删除用户、撤销/删除 API Key、清除缓存、强制注销会话：使用 `ElMessageBox.confirm`。
+- 删除短链、删除用户、撤销/删除 API Key、清除缓存、清理访问记录/操作审计、强制注销会话：使用 `ElMessageBox.confirm`。
 - 操作成功/失败使用 `ElMessage`；不要用浏览器原生提示框。
 - 谨慎使用 `ElAlert`：
   - 仅用于必须引起注意或只出现一次的风险信息，例如新建 API Key 后“只显示一次”的密钥。
@@ -233,6 +234,7 @@
   - 外部地址、保留天数和自定义 IP 请求头等使用 `el-input` / `el-input-number`，布尔项使用 `el-switch`，客户端 IP 来源等枚举使用 `el-select`，默认状态码使用 `el-select`（`multiple`、`filterable`、`allow-create`）；自定义请求头输入框仅在来源为 `custom` 时启用，选择 `custom` 却未填写时由表单规则拦截。
   - 禁止让用户手写 JSON 或把设置渲染成原始键值表格；校验规则必须声明式配置，并覆盖范围、URL 合法性、状态码 100–599 等后端约束。
   - 保存后将布尔、数字和状态码数组转换为后端期望的字符串 map，刷新 `admin.settings` 并给出 `ElMessage` 成功提示；保存后缓存、探测、清理和访问策略立即生效。
+  - “缓存与清理”分区提供“清理访问记录”和“清理操作审计”两个 `type="danger" plain` 的 `el-button`，点击后用 `ElMessageBox.confirm` 二次确认，成功用 `ElMessage` 展示删除条数；不得用 `ElAlert` 常驻展示清理警告。
 - 系统设置保存后不得只更新本地 store 而不重新加载服务端值；遇到后端校验失败应显示错误并保持表单内容，不能伪装成功。
 
 ### 4.8 亮暗主题
@@ -377,6 +379,7 @@ go test ./internal/openlist
 - [ ] 固定左侧栏、无顶部 Header、标题只在主内容一次。
 - [ ] 短链表单仍是右侧 `el-drawer`，规则编辑器不是 JSON 文本框。
 - [ ] 操作审计显示用户、详情用弹窗、日志序号倒序；访问记录和操作审计使用服务端分页。
+- [ ] 访问记录与操作审计的手动清理仅管理员可用，清理操作写入审计，清理审计后保留本次清理记录。
 - [ ] 访问记录“国家地区”列与筛选支持到区县，GeoCN 优先覆盖中国大陆且 GeoLite2 全球兜底；ASN、网络组织、ISP 合并正确且不覆盖地域；Docker 镜像默认加载合并库，仓库与 Release 不包含 `.mmdb`。
 - [ ] 访问记录、操作审计和登录会话的 IP 可点击，IP 归属弹窗包含 ASN、运营商、网络组织，鉴权/参数校验/503 行为正确。
 - [ ] CI 覆盖 Go/前端检查与 Docker 冒烟，`v0.0.1` 发布流程可生成 GitHub Release 并推送 GHCR 多架构镜像。
