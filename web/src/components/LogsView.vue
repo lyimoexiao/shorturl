@@ -30,7 +30,7 @@ function formatDateTime(value?: string) {
 }
 
 function rowNumber(index: number) {
-  return (currentPage.value - 1) * pageSize.value + index + 1
+  return rows.value.length - ((currentPage.value - 1) * pageSize.value + index)
 }
 
 function auditUser(log?: AuditLog | null) {
