@@ -18,15 +18,18 @@ import (
 var codePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{2,64}$`)
 
 type linkResponse struct {
-	ID             uint         `json:"id"`
-	Code           string       `json:"code"`
-	ShortURL       string       `json:"short_url"`
-	DestinationURL string       `json:"destination_url"`
-	OwnerID        uint         `json:"owner_id"`
-	Active         bool         `json:"active"`
-	CreatedAt      time.Time    `json:"created_at"`
-	ExpiresAt      *time.Time   `json:"expires_at,omitempty"`
-	Rules          []model.Rule `json:"rules"`
+	ID                   uint                   `json:"id"`
+	Code                 string                 `json:"code"`
+	ShortURL             string                 `json:"short_url"`
+	DestinationURL       string                 `json:"destination_url"`
+	RoutingMode          string                 `json:"routing_mode"`
+	Targets              []model.RedirectTarget `json:"targets"`
+	ProbeIntervalSeconds int                    `json:"probe_interval_seconds"`
+	OwnerID              uint                   `json:"owner_id"`
+	Active               bool                   `json:"active"`
+	CreatedAt            time.Time              `json:"created_at"`
+	ExpiresAt            *time.Time             `json:"expires_at,omitempty"`
+	Rules                []model.Rule           `json:"rules"`
 }
 
 func toLinkResponse(link model.Link, serverURL string) linkResponse {
@@ -35,16 +38,24 @@ func toLinkResponse(link model.Link, serverURL string) linkResponse {
 	if rules == nil {
 		rules = []model.Rule{}
 	}
+	targets := linkTargets(link)
+	destinationURL := link.DestinationURL
+	if len(targets) > 0 {
+		destinationURL = targets[0].URL
+	}
 	return linkResponse{
-		ID:             link.ID,
-		Code:           link.Code,
-		ShortURL:       strings.TrimRight(serverURL, "/") + "/" + link.Code,
-		DestinationURL: link.DestinationURL,
-		OwnerID:        link.OwnerID,
-		Active:         link.Active,
-		CreatedAt:      link.CreatedAt,
-		ExpiresAt:      link.ExpiresAt,
-		Rules:          rules,
+		ID:                   link.ID,
+		Code:                 link.Code,
+		ShortURL:             strings.TrimRight(serverURL, "/") + "/" + link.Code,
+		DestinationURL:       destinationURL,
+		RoutingMode:          linkRoutingMode(link, len(targets)),
+		Targets:              targets,
+		ProbeIntervalSeconds: linkProbeInterval(link),
+		OwnerID:              link.OwnerID,
+		Active:               link.Active,
+		CreatedAt:            link.CreatedAt,
+		ExpiresAt:            link.ExpiresAt,
+		Rules:                rules,
 	}
 }
 

@@ -203,6 +203,7 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, link := range links {
 		s.cache.Delete("link:" + link.Code)
+		s.resolver.Reset(link.Code)
 	}
 	s.audit(&current.ID, "delete", "user", strconv.FormatUint(id, 10), clientIP(r), map[string]any{"username": user.Username})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -265,12 +266,42 @@ func (s *Server) revokeAPIKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "api key not found")
 		return
 	}
-	now := time.Now()
-	if err := s.store.DB.Model(&key).Update("revoked_at", &now).Error; err != nil {
-		writeError(w, http.StatusInternalServerError, "could not revoke api key")
+	if key.RevokedAt == nil {
+		now := time.Now()
+		if err := s.store.DB.Model(&key).Update("revoked_at", &now).Error; err != nil {
+			writeError(w, http.StatusInternalServerError, "could not revoke api key")
+			return
+		}
+		s.audit(&current.ID, "revoke", "api_key", strconv.FormatUint(id, 10), clientIP(r), nil)
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) deleteAPIKey(w http.ResponseWriter, r *http.Request) {
+	current := currentUser(r)
+	id, err := strconv.ParseUint(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid api key id")
 		return
 	}
-	s.audit(&current.ID, "revoke", "api_key", strconv.FormatUint(id, 10), clientIP(r), nil)
+	query := s.store.DB.Where("id = ?", id)
+	if !isAdmin(current) {
+		query = query.Where("user_id = ?", current.ID)
+	}
+	var key model.APIKey
+	if err := query.First(&key).Error; err != nil {
+		writeError(w, http.StatusNotFound, "api key not found")
+		return
+	}
+	if key.RevokedAt == nil {
+		writeError(w, http.StatusBadRequest, "revoke api key before deleting")
+		return
+	}
+	if err := s.store.DB.Delete(&key).Error; err != nil {
+		writeError(w, http.StatusInternalServerError, "could not delete api key")
+		return
+	}
+	s.audit(&current.ID, "delete", "api_key", strconv.FormatUint(id, 10), clientIP(r), map[string]any{"name": key.Name, "prefix": key.Prefix})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 

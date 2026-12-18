@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { DataAnalysis, Link, Key, List, Setting, User, SwitchButton } from '@element-plus/icons-vue'
+import { DataAnalysis, Key, Link, List, Monitor, Setting, SwitchButton, User } from '@element-plus/icons-vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import { useAdminStore } from '../stores/admin'
 import { useSessionStore } from '../stores/session'
 
-type MenuKey = 'overview' | 'links' | 'users' | 'keys' | 'access' | 'audit' | 'settings'
+type MenuKey = 'overview' | 'links' | 'users' | 'keys' | 'access' | 'sessions' | 'audit' | 'settings'
 
 const session = useSessionStore()
 const admin = useAdminStore()
@@ -20,6 +20,7 @@ const menuTitle: Record<MenuKey, string> = {
   users: '用户管理',
   keys: 'API Key',
   access: '访问记录',
+  sessions: '登录会话',
   audit: '操作审计',
   settings: '系统设置'
 }
@@ -62,6 +63,7 @@ watch(() => activeMenu.value, loadCurrentView)
         <el-menu-item index="links"><el-icon><Link /></el-icon><span>短链管理</span></el-menu-item>
         <el-menu-item index="keys"><el-icon><Key /></el-icon><span>API Key</span></el-menu-item>
         <el-menu-item index="access"><el-icon><List /></el-icon><span>访问记录</span></el-menu-item>
+        <el-menu-item index="sessions"><el-icon><Monitor /></el-icon><span>登录会话</span></el-menu-item>
         <template v-if="isAdmin">
           <el-menu-item index="users"><el-icon><User /></el-icon><span>用户管理</span></el-menu-item>
           <el-menu-item index="audit"><el-icon><List /></el-icon><span>操作审计</span></el-menu-item>

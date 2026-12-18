@@ -1,24 +1,69 @@
 <script setup lang="ts">
-import { reactive, ref, watch } from 'vue'
+import { ArrowDown, ArrowUp, Delete, Plus } from '@element-plus/icons-vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
-import { api, type Link, type Rule } from '../api'
+import { api, type Link, type RedirectTarget, type RoutingMode, type Rule } from '../api'
 import { useAdminStore } from '../stores/admin'
 import RuleEditor from './RuleEditor.vue'
 
 const props = defineProps<{ modelValue: boolean; link?: Link }>()
 const emit = defineEmits<{ 'update:modelValue': [value: boolean]; saved: [] }>()
 const admin = useAdminStore()
+const saving = ref(false)
 const formRef = ref<FormInstance>()
-const form = reactive({ code: '', destination_url: '', expires_at: '', active: true, rules: [] as Rule[] })
+const form = reactive({
+  code: '',
+  routing_mode: 'single' as RoutingMode,
+  targets: [{ url: '', weight: 1 }] as RedirectTarget[],
+  probe_interval_seconds: 30,
+  expires_at: '',
+  active: true,
+  rules: [] as Rule[]
+})
+const routingDescriptions: Record<RoutingMode, string> = {
+  single: '所有未命中规则的访问跳转到唯一目标地址',
+  round_robin: '按权重轮询分发到多个目标地址',
+  failover: '按顺序探测目标可用性，优先使用第一个健康目标'
+}
+const targetUrlRules = [
+  { required: true, message: '请输入目标 URL', trigger: 'blur' },
+  {
+    validator: (_rule: unknown, value: string, callback: (error?: Error) => void) => {
+      if (!value || isValidURL(value)) callback()
+      else callback(new Error('请输入有效的 http 或 https URL'))
+    },
+    trigger: 'blur'
+  }
+]
 const rules: FormRules = {
-  destination_url: [{ required: true, message: '请输入目标 URL', trigger: 'blur' }]
+  routing_mode: [{ required: true, message: '请选择路由模式', trigger: 'change' }],
+  probe_interval_seconds: [{ required: true, message: '请设置探测间隔', trigger: 'change' }]
+}
+const visibleTargets = computed(() => form.routing_mode === 'single' ? form.targets.slice(0, 1) : form.targets)
+
+function isValidURL(value: string) {
+  try {
+    const parsed = new URL(value)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+function normalizeTargets(link?: Link): RedirectTarget[] {
+  const sources = link?.targets?.length
+    ? link.targets
+    : [{ url: link?.destination_url || '', weight: 1 }]
+  return sources.map(target => ({ url: target.url, weight: target.weight && target.weight > 0 ? target.weight : 1 }))
 }
 
 watch(() => [props.modelValue, props.link], () => {
   if (!props.modelValue) return
   Object.assign(form, {
     code: props.link?.code || '',
-    destination_url: props.link?.destination_url || '',
+    routing_mode: props.link?.routing_mode || 'single',
+    targets: normalizeTargets(props.link),
+    probe_interval_seconds: props.link?.probe_interval_seconds || 30,
     expires_at: props.link?.expires_at ? props.link.expires_at.slice(0, 16) : '',
     active: props.link?.active ?? true,
     rules: (props.link?.rules || []).map(rule => ({ ...rule }))
@@ -29,10 +74,55 @@ function close() {
   emit('update:modelValue', false)
 }
 
+function targetLabel(index: number) {
+  if (form.routing_mode === 'failover')
+    return index === 0 ? '主目标 URL' : '备用目标 ' + index + ' URL'
+  if (form.routing_mode === 'round_robin')
+    return '目标 ' + (index + 1) + ' URL'
+  return '目标 URL'
+}
+
+function handleRoutingModeChange() {
+  if (form.routing_mode !== 'single' && form.targets.length < 2)
+    form.targets.push({ url: '', weight: 1 })
+}
+
+function addTarget() {
+  if (form.targets.length >= 20) {
+    ElMessage.warning('最多配置 20 个重定向目标')
+    return
+  }
+  form.targets.push({ url: '', weight: 1 })
+}
+
+function removeTarget(index: number) {
+  if (form.targets.length <= 1) return
+  form.targets.splice(index, 1)
+}
+
+function moveTarget(index: number, offset: number) {
+  const targetIndex = index + offset
+  if (targetIndex < 0 || targetIndex >= form.targets.length) return
+  const nextTargets = [...form.targets]
+  const [target] = nextTargets.splice(index, 1)
+  nextTargets.splice(targetIndex, 0, target)
+  form.targets = nextTargets
+}
+
 async function save() {
+  if (form.routing_mode !== 'single' && form.targets.length < 2) {
+    ElMessage.warning('负载均衡和主备探测至少需要两个目标地址')
+    return
+  }
   try {
     await formRef.value?.validate()
   } catch {
+    return
+  }
+  const activeTargets = form.routing_mode === 'single' ? form.targets.slice(0, 1) : form.targets
+  const urls = activeTargets.map(target => target.url.trim())
+  if (new Set(urls).size !== urls.length) {
+    ElMessage.warning('重定向目标 URL 不能重复')
     return
   }
   for (const [index, rule] of form.rules.entries()) {
@@ -47,28 +137,95 @@ async function save() {
   }
   const payload = {
     code: form.code,
-    destination_url: form.destination_url,
+    destination_url: urls[0],
+    routing_mode: form.routing_mode,
+    targets: activeTargets.map(target => ({
+      url: target.url.trim(),
+      weight: form.routing_mode === 'round_robin' ? target.weight || 1 : 1
+    })),
+    probe_interval_seconds: form.probe_interval_seconds,
     expires_at: form.expires_at ? new Date(form.expires_at).toISOString() : null,
     active: form.active,
     rules: form.rules
   }
-  if (props.link) await api.put('/links/' + props.link.id, payload)
-  else await api.post('/links', payload)
-  await admin.refresh()
-  ElMessage.success('短链已保存')
-  emit('saved')
-  close()
+  saving.value = true
+  try {
+    if (props.link) await api.put('/links/' + props.link.id, payload)
+    else await api.post('/links', payload)
+    await admin.refresh()
+    ElMessage.success('短链已保存')
+    emit('saved')
+    close()
+  } catch (error: any) {
+    ElMessage.error(error?.response?.data?.error || '保存短链失败')
+  } finally {
+    saving.value = false
+  }
 }
 </script>
 
 <template>
-  <el-dialog :model-value="modelValue" :title="link ? '编辑短链' : '新建短链'" width="680px" destroy-on-close @update:model-value="emit('update:modelValue', $event)">
+  <el-dialog :model-value="modelValue" :title="link ? '编辑短链' : '新建短链'" width="760px" destroy-on-close @update:model-value="emit('update:modelValue', $event)">
     <el-form ref="formRef" :model="form" :rules="rules" label-position="top">
-      <el-form-item label="目标 URL" prop="destination_url"><el-input v-model="form.destination_url" placeholder="https://example.com/landing" /></el-form-item>
-      <el-row :gutter="16"><el-col :span="12"><el-form-item label="自定义短码"><el-input v-model="form.code" placeholder="留空自动生成" /></el-form-item></el-col><el-col :span="12"><el-form-item label="过期时间"><el-date-picker v-model="form.expires_at" type="datetime" value-format="YYYY-MM-DDTHH:mm" placeholder="选择过期时间" style="width: 100%" /></el-form-item></el-col></el-row>
+      <el-form-item label="路由模式" prop="routing_mode">
+        <el-radio-group v-model="form.routing_mode" @change="handleRoutingModeChange">
+          <el-radio-button value="single">单目标</el-radio-button>
+          <el-radio-button value="round_robin">负载均衡</el-radio-button>
+          <el-radio-button value="failover">主备探测</el-radio-button>
+        </el-radio-group>
+        <el-text type="info" size="small" style="display: block; margin-top: 6px">{{ routingDescriptions[form.routing_mode] }}</el-text>
+      </el-form-item>
+
+      <el-card shadow="never" class="rule-card">
+        <template #header>
+          <div class="rule-card-header">
+            <el-space>
+              <strong>重定向目标</strong>
+              <el-tag size="small" effect="plain">{{ visibleTargets.length }} 个</el-tag>
+            </el-space>
+            <el-button v-if="form.routing_mode !== 'single'" type="primary" plain :icon="Plus" @click="addTarget">添加目标</el-button>
+          </div>
+        </template>
+        <el-row v-for="(target, index) in visibleTargets" :key="index" :gutter="12" align="top">
+          <el-col :span="form.routing_mode === 'round_robin' ? 14 : form.routing_mode === 'failover' ? 18 : 24">
+            <el-form-item :label="targetLabel(index)" :prop="'targets.' + index + '.url'" :rules="targetUrlRules">
+              <el-input v-model="target.url" placeholder="https://example.com/landing" />
+            </el-form-item>
+          </el-col>
+          <el-col v-if="form.routing_mode === 'round_robin'" :span="4">
+            <el-form-item label="权重" :prop="'targets.' + index + '.weight'">
+              <el-input-number v-model="target.weight" :min="1" :max="1000" controls-position="right" style="width: 100%" />
+            </el-form-item>
+          </el-col>
+          <el-col v-if="form.routing_mode !== 'single'" :span="6">
+            <el-form-item label="顺序与操作">
+              <el-space>
+                <el-button circle text :disabled="index === 0" :icon="ArrowUp" aria-label="上移目标" @click="moveTarget(index, -1)" />
+                <el-button circle text :disabled="index === visibleTargets.length - 1" :icon="ArrowDown" aria-label="下移目标" @click="moveTarget(index, 1)" />
+                <el-button circle text type="danger" :disabled="visibleTargets.length <= 1" :icon="Delete" aria-label="删除目标" @click="removeTarget(index)" />
+              </el-space>
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <el-row v-if="form.routing_mode === 'failover'" :gutter="16">
+          <el-col :span="12">
+            <el-form-item label="主备探测间隔（秒）" prop="probe_interval_seconds">
+              <el-input-number v-model="form.probe_interval_seconds" :min="1" :max="3600" controls-position="right" style="width: 100%" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-alert type="info" :closable="false" show-icon title="按间隔探测目标 HTTP 状态，主目标不可用时自动切换到下一个健康目标" />
+          </el-col>
+        </el-row>
+      </el-card>
+
+      <el-row :gutter="16">
+        <el-col :span="12"><el-form-item label="自定义短码"><el-input v-model="form.code" placeholder="留空自动生成" /></el-form-item></el-col>
+        <el-col :span="12"><el-form-item label="过期时间"><el-date-picker v-model="form.expires_at" type="datetime" value-format="YYYY-MM-DDTHH:mm" placeholder="选择过期时间" style="width: 100%" /></el-form-item></el-col>
+      </el-row>
       <RuleEditor v-model="form.rules" />
       <el-checkbox v-model="form.active">启用短链</el-checkbox>
     </el-form>
-    <template #footer><el-button @click="close">取消</el-button><el-button type="primary" :loading="admin.loading" @click="save">保存</el-button></template>
+    <template #footer><el-button @click="close">取消</el-button><el-button type="primary" :loading="saving" @click="save">保存</el-button></template>
   </el-dialog>
 </template>

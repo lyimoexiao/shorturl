@@ -5,10 +5,12 @@ ShortURL 是一个基于 Go 和 Vue 3 的短链管理系统，默认使用 SQLit
 ## 功能
 
 - 支持随机短码和自定义短码
+- 支持多目标加权轮询负载均衡和主备健康探测切换
 - 支持按国家 GeoIP 选择目标地址
 - 支持 UA 和 Referer 的 allow、deny 规则
 - 支持多用户、管理员和成员角色
 - 支持 Cookie 会话和 API Key 认证
+- 支持查看已登录会话和强制注销
 - 支持操作审计、访问记录和基础统计
 - 支持访问记录、审计日志和登录会话的保留时间配置
 - 支持 MaxMind `.mmdb` 国家库
@@ -17,6 +19,7 @@ ShortURL 是一个基于 Go 和 Vue 3 的短链管理系统，默认使用 SQLit
 
 ```text
 cmd/server              Go 服务入口
+internal/balancer       多目标负载均衡和主备健康探测
 internal/cache          进程内 TTL 缓存
 internal/config         环境配置
 internal/geo            GeoIP 查询
@@ -102,6 +105,25 @@ go run ./cmd/server
 
 规则按 `priority` 从高到低处理。正则模式可以写成 `/pattern/`，普通模式按大小写不敏感的包含关系匹配。
 
+## 多目标分发
+
+短链支持 `routing_mode` 配置：
+
+- `single`：单目标模式，使用 `targets` 中的第一个目标
+- `round_robin`：按 `weight` 加权轮询多个目标
+- `failover`：按目标顺序做 HTTP 健康探测，优先使用第一个可用目标，探测间隔由 `probe_interval_seconds` 控制
+
+`targets` 示例：
+
+```json
+[
+  { "url": "https://primary.example.com", "weight": 2 },
+  { "url": "https://backup.example.com", "weight": 1 }
+]
+```
+
+未命中 GeoIP、UA 或 Referer 规则时使用多目标分发结果，命中带 `target_url` 的规则时以规则指定的目标为准。
+
 ## API
 
 - `POST /api/auth/login`
@@ -115,8 +137,11 @@ go run ./cmd/server
 - `POST /api/users`
 - `PUT /api/users/{id}`
 - `DELETE /api/users/{id}`
+- `GET /api/sessions`
+- `DELETE /api/sessions/{id}`
 - `GET /api/api-keys`
 - `POST /api/api-keys`
+- `POST /api/api-keys/{id}/revoke`
 - `DELETE /api/api-keys/{id}`
 - `GET /api/access-logs`
 - `GET /api/audit-logs`
@@ -125,3 +150,4 @@ go run ./cmd/server
 - `PUT /api/settings`
 
 API Key 可以通过 `X-API-Key` 或 `Authorization: Bearer <key>` 传递。
+API Key 需先撤销再删除，未撤销的密钥调用删除接口会被拒绝。

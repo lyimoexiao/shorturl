@@ -48,11 +48,26 @@ async function revoke(key: APIKey) {
     return
   }
   try {
-    await api.delete('/api-keys/' + key.id)
+    await api.post('/api-keys/' + key.id + '/revoke')
     await admin.refresh()
     ElMessage.success('API Key 已撤销')
   } catch (error: any) {
     ElMessage.error(error?.response?.data?.error || '撤销 API Key 失败')
+  }
+}
+
+async function remove(key: APIKey) {
+  try {
+    await ElMessageBox.confirm('删除后该密钥记录无法恢复，确认删除吗？', '删除 API Key', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' })
+  } catch {
+    return
+  }
+  try {
+    await api.delete('/api-keys/' + key.id)
+    await admin.refresh()
+    ElMessage.success('API Key 已删除')
+  } catch (error: any) {
+    ElMessage.error(error?.response?.data?.error || '删除 API Key 失败')
   }
 }
 </script>
@@ -61,7 +76,7 @@ async function revoke(key: APIKey) {
   <div class="page-view">
     <el-card shadow="never">
       <template #header><div class="card-header"><div><strong>API Key 管理</strong><el-text type="info" size="small">用于脚本和自动化服务访问 API</el-text></div><el-button type="primary" @click="openCreate">新增 API Key</el-button></div></template>
-      <el-table :data="pagedKeys" v-loading="admin.loading" stripe><el-table-column prop="name" label="名称" /><el-table-column prop="prefix" label="前缀" width="140"><template #default="scope"><el-text tag="code">{{ scope.row.prefix }}…</el-text></template></el-table-column><el-table-column prop="created_at" label="创建时间"><template #default="scope">{{ new Date(scope.row.created_at).toLocaleString('zh-CN') }}</template></el-table-column><el-table-column prop="last_used_at" label="最后使用"><template #default="scope">{{ scope.row.last_used_at ? new Date(scope.row.last_used_at).toLocaleString('zh-CN') : '-' }}</template></el-table-column><el-table-column label="状态" width="100"><template #default="scope"><el-tag :type="scope.row.revoked_at ? 'info' : 'success'" size="small">{{ scope.row.revoked_at ? '已撤销' : '有效' }}</el-tag></template></el-table-column><el-table-column label="操作" width="100"><template #default="scope"><el-button v-if="!scope.row.revoked_at" link type="danger" @click="revoke(scope.row)">撤销</el-button></template></el-table-column><template #empty><el-empty description="暂无 API Key" /></template></el-table>
+      <el-table :data="pagedKeys" v-loading="admin.loading" stripe><el-table-column prop="name" label="名称" /><el-table-column prop="prefix" label="前缀" width="140"><template #default="scope"><el-text tag="code">{{ scope.row.prefix }}…</el-text></template></el-table-column><el-table-column prop="created_at" label="创建时间"><template #default="scope">{{ new Date(scope.row.created_at).toLocaleString('zh-CN') }}</template></el-table-column><el-table-column prop="last_used_at" label="最后使用"><template #default="scope">{{ scope.row.last_used_at ? new Date(scope.row.last_used_at).toLocaleString('zh-CN') : '-' }}</template></el-table-column><el-table-column label="状态" width="100"><template #default="scope"><el-tag :type="scope.row.revoked_at ? 'info' : 'success'" size="small">{{ scope.row.revoked_at ? '已撤销' : '有效' }}</el-tag></template></el-table-column><el-table-column label="操作" width="110"><template #default="scope"><el-button v-if="!scope.row.revoked_at" link type="warning" @click="revoke(scope.row)">撤销</el-button><el-button v-else link type="danger" @click="remove(scope.row)">删除</el-button></template></el-table-column><template #empty><el-empty description="暂无 API Key" /></template></el-table>
       <TablePagination v-model:current-page="currentPage" v-model:page-size="pageSize" :total="admin.apiKeys.length" />
     </el-card>
     <el-dialog v-model="createVisible" title="新增 API Key" width="460px" destroy-on-close>

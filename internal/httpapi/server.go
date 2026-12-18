@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"shorturl/internal/balancer"
 	"shorturl/internal/cache"
 	"shorturl/internal/config"
 	"shorturl/internal/geo"
@@ -15,11 +16,12 @@ import (
 )
 
 type Server struct {
-	config Config
-	store  *store.Store
-	cache  *cache.Cache
-	geo    *geo.Lookup
-	static http.Handler
+	config   Config
+	store    *store.Store
+	cache    *cache.Cache
+	geo      *geo.Lookup
+	resolver *balancer.Resolver
+	static   http.Handler
 }
 
 type Config = config.Config
@@ -30,10 +32,11 @@ const userContextKey contextKey = "user"
 
 func NewServer(cfg config.Config, database *store.Store, linkCache *cache.Cache) *Server {
 	return &Server{
-		config: cfg,
-		store:  database,
-		cache:  linkCache,
-		static: staticHandler(),
+		config:   cfg,
+		store:    database,
+		cache:    linkCache,
+		resolver: balancer.New(),
+		static:   staticHandler(),
 	}
 }
 
@@ -61,9 +64,12 @@ func (s *Server) Routes() http.Handler {
 		api.With(s.requireAuth).Post("/users", s.createUser)
 		api.With(s.requireAuth).Put("/users/{id}", s.updateUser)
 		api.With(s.requireAuth).Delete("/users/{id}", s.deleteUser)
+		api.With(s.requireAuth).Get("/sessions", s.listSessions)
+		api.With(s.requireAuth).Delete("/sessions/{id}", s.revokeSession)
 		api.With(s.requireAuth).Get("/api-keys", s.listAPIKeys)
 		api.With(s.requireAuth).Post("/api-keys", s.createAPIKey)
-		api.With(s.requireAuth).Delete("/api-keys/{id}", s.revokeAPIKey)
+		api.With(s.requireAuth).Post("/api-keys/{id}/revoke", s.revokeAPIKey)
+		api.With(s.requireAuth).Delete("/api-keys/{id}", s.deleteAPIKey)
 		api.With(s.requireAuth).Get("/audit-logs", s.auditLogs)
 		api.With(s.requireAuth).Get("/access-logs", s.accessLogs)
 		api.With(s.requireAuth).Get("/stats", s.stats)

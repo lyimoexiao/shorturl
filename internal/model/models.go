@@ -12,22 +12,27 @@ type User struct {
 }
 
 type Session struct {
-	TokenHash string    `gorm:"primaryKey;size:64"`
-	UserID    uint      `gorm:"index;not null"`
-	User      User      `gorm:"foreignKey:UserID"`
-	ExpiresAt time.Time `gorm:"index;not null"`
-	CreatedAt time.Time
+	TokenHash string    `gorm:"primaryKey;size:64" json:"-"`
+	UserID    uint      `gorm:"index;not null" json:"user_id"`
+	User      User      `gorm:"foreignKey:UserID" json:"-"`
+	IP        string    `gorm:"size:64" json:"ip,omitempty"`
+	UserAgent string    `gorm:"type:text" json:"user_agent,omitempty"`
+	ExpiresAt time.Time `gorm:"index;not null" json:"expires_at"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 type Link struct {
-	ID             uint       `gorm:"primaryKey" json:"id"`
-	Code           string     `gorm:"uniqueIndex;size:64;not null" json:"code"`
-	DestinationURL string     `gorm:"not null" json:"destination_url"`
-	OwnerID        uint       `gorm:"index;not null" json:"owner_id"`
-	Active         bool       `gorm:"not null;default:true" json:"active"`
-	CreatedAt      time.Time  `json:"created_at"`
-	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
-	RulesJSON      string     `gorm:"type:text;not null" json:"-"`
+	ID                   uint       `gorm:"primaryKey" json:"id"`
+	Code                 string     `gorm:"uniqueIndex;size:64;not null" json:"code"`
+	DestinationURL       string     `gorm:"not null" json:"destination_url"`
+	RoutingMode          string     `gorm:"size:32;not null;default:single" json:"routing_mode"`
+	TargetsJSON          string     `gorm:"type:text" json:"-"`
+	ProbeIntervalSeconds int        `gorm:"not null;default:30" json:"probe_interval_seconds"`
+	OwnerID              uint       `gorm:"index;not null" json:"owner_id"`
+	Active               bool       `gorm:"not null;default:true" json:"active"`
+	CreatedAt            time.Time  `json:"created_at"`
+	ExpiresAt            *time.Time `json:"expires_at,omitempty"`
+	RulesJSON            string     `gorm:"type:text;not null" json:"-"`
 }
 
 type APIKey struct {
@@ -78,4 +83,9 @@ type Rule struct {
 	TargetURL   string `json:"target_url,omitempty"`
 	CountryCode string `json:"country_code,omitempty"`
 	Priority    int    `json:"priority,omitempty"`
+}
+
+type RedirectTarget struct {
+	URL    string `json:"url"`
+	Weight int    `json:"weight,omitempty"`
 }

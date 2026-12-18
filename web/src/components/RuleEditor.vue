@@ -62,7 +62,7 @@ function ruleLabel(rule: Rule) {
     <div class="rule-editor-header">
       <div>
         <strong>访问规则</strong>
-        <el-text type="info" size="small">按优先级匹配，未命中时使用默认目标地址</el-text>
+        <el-text type="info" size="small">按优先级匹配，未命中时使用路由选择结果</el-text>
       </div>
       <el-dropdown split-button type="primary" @click="addRule('geo')">
         <el-icon><Plus /></el-icon>
@@ -77,7 +77,7 @@ function ruleLabel(rule: Rule) {
       </el-dropdown>
     </div>
 
-    <el-empty v-if="!rules.length" description="暂未配置规则，所有访问将使用默认目标地址" :image-size="72" />
+    <el-empty v-if="!rules.length" description="暂未配置规则，所有访问将使用路由选择结果" :image-size="72" />
     <el-card v-for="(rule, index) in rules" :key="index" shadow="never" class="rule-card">
       <template #header>
         <div class="rule-card-header">
@@ -130,7 +130,7 @@ function ruleLabel(rule: Rule) {
         </el-col>
       </el-row>
       <el-form-item label="命中后的目标 URL">
-        <el-input v-model="rule.target_url" placeholder="留空则继续使用默认目标地址" />
+        <el-input v-model="rule.target_url" placeholder="留空则继续使用路由选择结果" />
       </el-form-item>
     </el-card>
   </div>

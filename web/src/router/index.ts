@@ -14,6 +14,7 @@ export const router = createRouter({
         { path: 'links', name: 'links', component: () => import('../components/LinksView.vue') },
         { path: 'keys', name: 'keys', component: () => import('../components/ApiKeysView.vue') },
         { path: 'access', name: 'access', component: () => import('../components/LogsView.vue'), props: { kind: 'access' } },
+        { path: 'sessions', name: 'sessions', component: () => import('../components/SessionsView.vue') },
         { path: 'users', name: 'users', component: () => import('../components/UsersView.vue'), meta: { admin: true } },
         { path: 'audit', name: 'audit', component: () => import('../components/LogsView.vue'), props: { kind: 'audit' }, meta: { admin: true } },
         { path: 'settings', name: 'settings', component: () => import('../components/SettingsView.vue'), meta: { admin: true } }

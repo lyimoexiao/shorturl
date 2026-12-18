@@ -19,11 +19,21 @@ export interface Rule {
   priority?: number
 }
 
+export type RoutingMode = 'single' | 'round_robin' | 'failover'
+
+export interface RedirectTarget {
+  url: string
+  weight?: number
+}
+
 export interface Link {
   id: number
   code: string
   short_url: string
   destination_url: string
+  routing_mode: RoutingMode
+  targets: RedirectTarget[]
+  probe_interval_seconds: number
   owner_id: number
   active: boolean
   created_at: string
@@ -38,4 +48,16 @@ export interface APIKey {
   created_at: string
   last_used_at?: string
   revoked_at?: string
+}
+
+export interface Session {
+  id: string
+  user_id: number
+  username: string
+  role: string
+  ip?: string
+  user_agent?: string
+  created_at: string
+  expires_at: string
+  current: boolean
 }

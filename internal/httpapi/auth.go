@@ -32,6 +32,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	session := model.Session{
 		TokenHash: store.HashToken(token),
 		UserID:    user.ID,
+		IP:        clientIP(r),
+		UserAgent: r.UserAgent(),
 		ExpiresAt: time.Now().Add(ttl),
 	}
 	if err := s.store.DB.Create(&session).Error; err != nil {
@@ -52,10 +54,13 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
-	if cookie, err := r.Cookie("shorturl_session"); err == nil {
-		_ = s.store.DB.Delete(&model.Session{}, "token_hash = ?", store.HashToken(cookie.Value)).Error
+	if token := sessionToken(r); token != "" {
+		_ = s.store.DB.Delete(&model.Session{}, "token_hash = ?", store.HashToken(token)).Error
 	}
-	http.SetCookie(w, &http.Cookie{Name: "shorturl_session", Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
+	clearSessionCookie(w, r)
+	if user := currentUser(r); user.ID != 0 {
+		s.audit(&user.ID, "logout", "session", "", clientIP(r), nil)
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
@@ -76,13 +81,7 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 }
 
 func (s *Server) authenticate(r *http.Request) (model.User, bool) {
-	token := ""
-	if cookie, err := r.Cookie("shorturl_session"); err == nil {
-		token = cookie.Value
-	}
-	if token == "" {
-		token = strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-	}
+	token := sessionToken(r)
 	if token == "" {
 		token = strings.TrimSpace(r.Header.Get("X-API-Key"))
 	}
@@ -106,6 +105,37 @@ func (s *Server) authenticate(r *http.Request) (model.User, bool) {
 	now := time.Now()
 	_ = s.store.DB.Model(&key).Update("last_used_at", &now).Error
 	return user, true
+}
+
+func sessionToken(r *http.Request) string {
+	if cookie, err := r.Cookie("shorturl_session"); err == nil && cookie.Value != "" {
+		return cookie.Value
+	}
+	authorization := strings.TrimSpace(r.Header.Get("Authorization"))
+	if strings.HasPrefix(authorization, "Bearer ") {
+		return strings.TrimSpace(strings.TrimPrefix(authorization, "Bearer "))
+	}
+	return ""
+}
+
+func sessionTokenHash(r *http.Request) string {
+	token := sessionToken(r)
+	if token == "" {
+		return ""
+	}
+	return store.HashToken(token)
+}
+
+func clearSessionCookie(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     "shorturl_session",
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   r.TLS != nil,
+	})
 }
 
 func contextWithUser(r *http.Request, user model.User) context.Context {

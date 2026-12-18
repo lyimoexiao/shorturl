@@ -13,11 +13,14 @@ import (
 )
 
 type linkRequest struct {
-	Code           string       `json:"code"`
-	DestinationURL string       `json:"destination_url"`
-	ExpiresAt      *time.Time   `json:"expires_at,omitempty"`
-	Active         *bool        `json:"active,omitempty"`
-	Rules          []model.Rule `json:"rules"`
+	Code                 string                 `json:"code"`
+	DestinationURL       string                 `json:"destination_url"`
+	RoutingMode          string                 `json:"routing_mode"`
+	Targets              []model.RedirectTarget `json:"targets"`
+	ProbeIntervalSeconds int                    `json:"probe_interval_seconds"`
+	ExpiresAt            *time.Time             `json:"expires_at,omitempty"`
+	Active               *bool                  `json:"active,omitempty"`
+	Rules                []model.Rule           `json:"rules"`
 }
 
 func (s *Server) listLinks(w http.ResponseWriter, r *http.Request) {
@@ -43,8 +46,9 @@ func (s *Server) createLink(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &input) {
 		return
 	}
-	if !validURL(input.DestinationURL) {
-		writeError(w, http.StatusBadRequest, "destination_url must be a valid http or https URL")
+	targets, destinationURL, routingMode, probeSeconds, message := prepareLinkTargets(input)
+	if message != "" {
+		writeError(w, http.StatusBadRequest, message)
 		return
 	}
 
@@ -61,19 +65,27 @@ func (s *Server) createLink(w http.ResponseWriter, r *http.Request) {
 		active = *input.Active
 	}
 	link := model.Link{
-		Code:           code,
-		DestinationURL: input.DestinationURL,
-		OwnerID:        current.ID,
-		Active:         active,
-		ExpiresAt:      input.ExpiresAt,
-		RulesJSON:      marshalString(input.Rules),
+		Code:                 code,
+		DestinationURL:       destinationURL,
+		RoutingMode:          routingMode,
+		TargetsJSON:          marshalString(targets),
+		ProbeIntervalSeconds: probeSeconds,
+		OwnerID:              current.ID,
+		Active:               active,
+		ExpiresAt:            input.ExpiresAt,
+		RulesJSON:            marshalString(input.Rules),
 	}
 	if err := s.store.DB.Create(&link).Error; err != nil {
 		writeError(w, http.StatusConflict, "code already exists or link is invalid")
 		return
 	}
 	s.cache.Delete("link:" + link.Code)
-	s.audit(&current.ID, "create", "link", link.Code, clientIP(r), map[string]any{"destination_url": link.DestinationURL})
+	s.resolver.Reset(link.Code)
+	s.audit(&current.ID, "create", "link", link.Code, clientIP(r), map[string]any{
+		"destination_url": link.DestinationURL,
+		"routing_mode":    link.RoutingMode,
+		"target_count":    len(targets),
+	})
 	writeJSON(w, http.StatusCreated, toLinkResponse(link, s.config.ServerURL))
 }
 
@@ -88,8 +100,9 @@ func (s *Server) updateLink(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &input) {
 		return
 	}
-	if !validURL(input.DestinationURL) {
-		writeError(w, http.StatusBadRequest, "destination_url must be a valid http or https URL")
+	targets, destinationURL, routingMode, probeSeconds, message := prepareLinkTargets(input)
+	if message != "" {
+		writeError(w, http.StatusBadRequest, message)
 		return
 	}
 
@@ -116,7 +129,10 @@ func (s *Server) updateLink(w http.ResponseWriter, r *http.Request) {
 	}
 	oldCode := link.Code
 	link.Code = code
-	link.DestinationURL = input.DestinationURL
+	link.DestinationURL = destinationURL
+	link.RoutingMode = routingMode
+	link.TargetsJSON = marshalString(targets)
+	link.ProbeIntervalSeconds = probeSeconds
 	link.ExpiresAt = input.ExpiresAt
 	link.Active = active
 	link.RulesJSON = marshalString(input.Rules)
@@ -126,6 +142,8 @@ func (s *Server) updateLink(w http.ResponseWriter, r *http.Request) {
 	}
 	s.cache.Delete("link:" + oldCode)
 	s.cache.Delete("link:" + link.Code)
+	s.resolver.Reset(oldCode)
+	s.resolver.Reset(link.Code)
 	s.audit(&current.ID, "update", "link", strconv.FormatUint(id, 10), clientIP(r), nil)
 	writeJSON(w, http.StatusOK, toLinkResponse(link, s.config.ServerURL))
 }
@@ -147,6 +165,7 @@ func (s *Server) deleteLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cache.Delete("link:" + link.Code)
+	s.resolver.Reset(link.Code)
 	s.audit(&current.ID, "delete", "link", id, clientIP(r), nil)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
@@ -164,11 +183,18 @@ func (s *Server) redirect(w http.ResponseWriter, r *http.Request) {
 		s.cache.Set("link:"+code, link)
 	}
 
+	if !link.Active || (link.ExpiresAt != nil && link.ExpiresAt.Before(time.Now())) {
+		country := ""
+		if s.geo != nil {
+			country = s.geo.Country(clientIP(r))
+		}
+		s.recordAccess(link, r, http.StatusForbidden, "", country)
+		http.Error(w, "link is unavailable", http.StatusForbidden)
+		return
+	}
+
 	target, allowed, country := s.resolveTarget(link, r)
 	status := http.StatusFound
-	if !link.Active || (link.ExpiresAt != nil && link.ExpiresAt.Before(time.Now())) {
-		allowed = false
-	}
 	if !allowed {
 		status = http.StatusForbidden
 		target = ""
@@ -188,7 +214,10 @@ func (s *Server) resolveTarget(link model.Link, r *http.Request) (string, bool, 
 	if s.geo != nil {
 		country = s.geo.Country(clientIP(r))
 	}
-	target := link.DestinationURL
+	target := s.baseTarget(link)
+	if target == "" {
+		target = link.DestinationURL
+	}
 	ua := r.UserAgent()
 	referrer := r.Referer()
 	uaHasAllow, uaAllowed := false, false
