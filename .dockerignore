@@ -1,0 +1,12 @@
+.git
+.github
+.env
+.env.*
+.DS_Store
+data
+docs
+server
+servere
+web/node_modules
+web/dist
+*.tsbuildinfo
