@@ -1,14 +1,17 @@
 <script setup lang="ts">
-import { Link, Lock, User } from '@element-plus/icons-vue'
-import { reactive, ref } from 'vue'
+import { Link, Lock, Moon, Sunny, User } from '@element-plus/icons-vue'
+import { computed, reactive, ref } from 'vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { useRouter } from 'vue-router'
 import { useSessionStore } from '../stores/session'
+import { useThemeStore } from '../stores/theme'
 
 const session = useSessionStore()
+const theme = useThemeStore()
 const router = useRouter()
 const form = reactive({ username: 'admin', password: '' })
 const formRef = ref<FormInstance>()
+const themeToggleLabel = computed(() => theme.isDark ? '切换至亮色模式' : '切换至暗色模式')
 const rules: FormRules = {
   username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }]
@@ -29,6 +32,16 @@ async function submit() {
 
 <template>
   <main class="login-page">
+    <div class="login-toolbar">
+      <el-tooltip :content="themeToggleLabel" placement="bottom">
+        <el-button
+          circle
+          :icon="theme.isDark ? Sunny : Moon"
+          :aria-label="themeToggleLabel"
+          @click="theme.toggle()"
+        />
+      </el-tooltip>
+    </div>
     <el-card class="login-card" shadow="always">
       <template #header>
         <div class="login-header">

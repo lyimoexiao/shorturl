@@ -5,27 +5,66 @@ import { GridComponent, TooltipComponent } from 'echarts/components'
 import { init, use, type EChartsType } from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'
 import { useAdminStore } from '../stores/admin'
+import { useThemeStore } from '../stores/theme'
 
 use([BarChart, GridComponent, TooltipComponent, CanvasRenderer])
 
 const admin = useAdminStore()
+const theme = useThemeStore()
 const chartElement = ref<HTMLDivElement>()
 let chart: EChartsType | undefined
+
+function cssVariable(styles: CSSStyleDeclaration, name: string, fallback: string) {
+  return styles.getPropertyValue(name).trim() || fallback
+}
 
 function renderChart() {
   if (!chartElement.value) return
   chart ??= init(chartElement.value)
+  const styles = getComputedStyle(document.documentElement)
+  const palette = {
+    primary: cssVariable(styles, '--el-color-primary', '#409eff'),
+    textPrimary: cssVariable(styles, '--el-text-color-primary', '#303133'),
+    textSecondary: cssVariable(styles, '--el-text-color-secondary', '#909399'),
+    axisLine: cssVariable(styles, '--el-border-color-light', '#e4e7ed'),
+    splitLine: cssVariable(styles, '--el-border-color-lighter', '#ebeef5'),
+    tooltipBackground: cssVariable(styles, '--el-bg-color-overlay', '#fff'),
+    tooltipBorder: cssVariable(styles, '--el-border-color-light', '#e4e7ed')
+  }
   chart.setOption({
-    tooltip: { trigger: 'axis' },
+    backgroundColor: 'transparent',
+    tooltip: {
+      trigger: 'axis',
+      backgroundColor: palette.tooltipBackground,
+      borderColor: palette.tooltipBorder,
+      textStyle: { color: palette.textPrimary }
+    },
     grid: { left: 32, right: 16, top: 16, bottom: 24 },
-    xAxis: { type: 'category', data: admin.stats.top_links.map(item => item.code) },
-    yAxis: { type: 'value' },
-    series: [{ type: 'bar', data: admin.stats.top_links.map(item => item.count), barMaxWidth: 36, itemStyle: { color: '#409eff' } }]
-  })
+    xAxis: {
+      type: 'category',
+      data: admin.stats.top_links.map(item => item.code),
+      axisLine: { lineStyle: { color: palette.axisLine } },
+      axisTick: { show: false },
+      axisLabel: { color: palette.textSecondary }
+    },
+    yAxis: {
+      type: 'value',
+      axisLine: { show: false },
+      axisTick: { show: false },
+      axisLabel: { color: palette.textSecondary },
+      splitLine: { lineStyle: { color: palette.splitLine } }
+    },
+    series: [{
+      type: 'bar',
+      data: admin.stats.top_links.map(item => item.count),
+      barMaxWidth: 36,
+      itemStyle: { color: palette.primary, borderRadius: [4, 4, 0, 0] }
+    }]
+  }, true)
 }
 
 onMounted(() => nextTick(renderChart))
-watch(() => admin.stats.top_links, () => nextTick(renderChart), { deep: true })
+watch([() => admin.stats.top_links, () => theme.mode], () => nextTick(renderChart), { deep: true })
 onBeforeUnmount(() => {
   chart?.dispose()
   chart = undefined

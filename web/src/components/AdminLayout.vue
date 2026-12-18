@@ -1,19 +1,22 @@
 <script setup lang="ts">
 import { computed, onMounted, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Coin, DataAnalysis, Key, Link, List, Monitor, Setting, SwitchButton, User } from '@element-plus/icons-vue'
+import { Coin, DataAnalysis, Key, Link, List, Monitor, Moon, Setting, Sunny, SwitchButton, User } from '@element-plus/icons-vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import { useAdminStore } from '../stores/admin'
 import { useSessionStore } from '../stores/session'
+import { useThemeStore } from '../stores/theme'
 
 type MenuKey = 'overview' | 'links' | 'users' | 'keys' | 'access' | 'sessions' | 'audit' | 'cache' | 'settings'
 
 const session = useSessionStore()
 const admin = useAdminStore()
+const theme = useThemeStore()
 const route = useRoute()
 const router = useRouter()
 const activeMenu = computed<MenuKey>(() => (route.name as MenuKey) || 'overview')
 const isAdmin = computed(() => session.user?.role === 'admin')
+const themeToggleLabel = computed(() => theme.isDark ? '切换至亮色模式' : '切换至暗色模式')
 const menuTitle: Record<MenuKey, string> = {
   overview: '总览',
   links: '短链管理',
@@ -78,7 +81,31 @@ watch(() => activeMenu.value, loadCurrentView)
           <el-menu-item index="settings"><el-icon><Setting /></el-icon><span>系统设置</span></el-menu-item>
         </template>
       </el-menu>
-      <div class="aside-footer"><el-dropdown trigger="click"><div class="profile-trigger"><el-avatar :size="32">{{ session.user?.username.slice(0, 1).toUpperCase() }}</el-avatar><div><strong>{{ session.user?.username }}</strong><el-text size="small" type="info">{{ session.user?.role }}</el-text></div></div><template #dropdown><el-dropdown-menu><el-dropdown-item :icon="SwitchButton" @click="logout">退出登录</el-dropdown-item></el-dropdown-menu></template></el-dropdown></div>
+      <div class="aside-footer">
+        <el-dropdown class="profile-dropdown" trigger="click">
+          <div class="profile-trigger">
+            <el-avatar :size="32">{{ session.user?.username.slice(0, 1).toUpperCase() }}</el-avatar>
+            <div>
+              <strong>{{ session.user?.username }}</strong>
+              <el-text size="small" type="info">{{ session.user?.role }}</el-text>
+            </div>
+          </div>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item :icon="SwitchButton" @click="logout">退出登录</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+        <el-tooltip :content="themeToggleLabel" placement="top">
+          <el-button
+            circle
+            class="aside-theme-toggle"
+            :icon="theme.isDark ? Sunny : Moon"
+            :aria-label="themeToggleLabel"
+            @click="theme.toggle()"
+          />
+        </el-tooltip>
+      </div>
     </el-aside>
 
     <el-container>
