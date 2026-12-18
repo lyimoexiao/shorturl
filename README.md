@@ -24,6 +24,30 @@ ShortURL 是一个基于 Go 与 Vue 3 的短链管理系统：默认使用 SQLit
 
 ## 快速开始
 
+推荐使用 Docker 部署：官方 GHCR 镜像已内置构建好的前端、合并 GeoIP 数据库与运行时依赖，无需安装 Go、Node.js 或手动准备 IP 数据。
+
+### Docker 部署（推荐）
+
+```bash
+docker run -d --name shorturl \
+  --restart unless-stopped \
+  -p 8080:8080 \
+  -e ADMIN_PASSWORD='<你的管理员密码>' \
+  -v shorturl-data:/app/data \
+  ghcr.io/lyimoexiao/shorturl:latest
+```
+
+启动后访问 `http://localhost:8080/admin/`。首次启动会创建管理员 `admin`，密码来自 `ADMIN_PASSWORD`；生产环境必须显式设置，并建议固定版本标签（例如 `ghcr.io/lyimoexiao/shorturl:v0.0.3`）。
+
+- 数据持久化：`/app/data` 保存 SQLite 数据库与自动生成的密钥，升级或重建容器时必须复用同一个数据卷。
+- 对外地址与 Passkey：通过域名和 HTTPS 提供服务时设置 `SERVER_URL=https://short.example.com`；Passkey 登录需要 HTTPS 域名，不支持 IP 地址。
+- 镜像标签：`v0.0.3`、`0.0.3`、`0.0`、`latest`，支持 `linux/amd64` 与 `linux/arm64`。
+- 镜像构建期会校验并合并 GeoLite2-City（P3TERX `2026.12.16`）、GeoCN（`v26.4.19`）与 GeoLite2-ASN，中国大陆优先使用 GeoCN；合并库只打包进 Docker 镜像，不提交 Git，也不进入 Release 压缩包。
+- 常用环境变量：`LISTEN_ADDR`、`DATA_DIR`、`SERVER_URL`、`ADMIN_USERNAME`、`ADMIN_PASSWORD`、`GEOIP_DB`、`PLUGIN_DIR`、`SHORTURL_SECRET_KEY`。运行时设置与完整变量说明见 [开发文档](docs/development.md)。
+- 升级：拉取新镜像后使用同一数据卷重建容器。
+
+### 本地开发
+
 环境要求：Go 1.26+、Node.js 22+、pnpm 10.34.10。
 
 ```bash
@@ -42,7 +66,7 @@ DATA_DIR=$(mktemp -d) ADMIN_PASSWORD='<你的管理员密码>' go run ./cmd/serv
 - 首次启动创建管理员 `admin`，密码来自 `ADMIN_PASSWORD`；生产环境必须显式设置
 - 短链跳转路径为 `/{code}`；根路径 `/` 不跳转后台，可由插件页面接管
 
-生产构建：
+### 从源码构建
 
 ```bash
 cd web
@@ -54,7 +78,7 @@ go build -o shorturl ./cmd/server
 ./shorturl
 ```
 
-## Docker
+### 本地构建镜像
 
 ```bash
 docker build -t shorturl:local .
@@ -62,10 +86,6 @@ docker run -d --name shorturl -p 8080:8080 \
   -e ADMIN_PASSWORD='<你的管理员密码>' \
   -v shorturl-data:/app/data shorturl:local
 ```
-
-镜像构建期会校验并合并 GeoLite2-City（P3TERX `2026.12.16`）、GeoCN（`v26.4.19`）与 GeoLite2-ASN，中国大陆优先使用 GeoCN；合并库只打包进 Docker 镜像，不提交 Git，也不进入 Release 压缩包。
-
-常用环境变量：`LISTEN_ADDR`、`DATA_DIR`、`SERVER_URL`、`ADMIN_USERNAME`、`ADMIN_PASSWORD`、`GEOIP_DB`、`PLUGIN_DIR`、`SHORTURL_SECRET_KEY`。运行时设置与完整变量说明见 [开发文档](docs/development.md)。
 
 ## Passkey
 
