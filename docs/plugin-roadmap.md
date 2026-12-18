@@ -58,9 +58,9 @@ internal/plugin 宿主（Manifest、权限、密钥、WASM 运行时、缓存、
 | 仓库 | 职责 |
 | --- | --- |
 | `lyimoexiao/shorturl` | 短链核心、插件宿主、Manifest/ABI 校验、管理后台、审计、缓存和探测 |
-| `lyimoexiao/shorturl-plugins` | 官方插件源码、Manifest、构建/打包脚本与发布说明 |
+| `lyimoexiao/shorturl-plugins` | 官方插件源码、Manifest、构建/打包脚本、CI 与 Release 发布流程 |
 
-`shorturl` 模块路径为 `shorturl`，插件仓库不得导入 `shorturl/internal/...`。宿主与插件只通过 Extism 导出函数、JSON 输入输出、`shorturl_http` 与 `shorturl_create_link` 宿主函数通信。
+主仓库模块路径为 `github.com/lyimoexiao/shorturl`，插件仓库不得导入 `github.com/lyimoexiao/shorturl/internal/...`。宿主与插件只通过 Extism 导出函数、JSON 输入输出、`shorturl_http` 与 `shorturl_create_link` 宿主函数通信。
 
 ## 4. 当前 ABI 与 Manifest 契约
 
@@ -324,6 +324,7 @@ test_connection() -> JSON
 
 - 列表配置字段以 `list` Schema 驱动可视化编辑；嵌套密钥通过 `pdk.GetConfig("列表字段.条目标识.子字段")` 获取，管理接口仅返回已配置状态。
 - 每个插件使用 `//go:wasmexport` 导出对应扩展函数；`build.sh` 运行单测并以 `GOOS=wasip1 GOARCH=wasm` 构建 `plugin.wasm`，`package.sh` 生成 `dist/<plugin-id>-<version>.zip` 与 `.sha256`。
+- 插件仓库 `.github/workflows/ci.yml` 在 `main` 推送和 Pull Request 上对六个插件分别执行 `gofmt` 检查、`go vet`、`go test`、WASM 构建与 ZIP 打包；`.github/workflows/release.yml` 在推送 `v*` tag 时重新打包全部插件，并将所有 `dist/*.zip`、各自 `.zip.sha256` 与汇总 `checksums.txt` 发布到该 tag 的 GitHub Release。
 - OpenList 插件 token 只保存在运行时变量中；`raw_url` 解析、401/403 重登重试、相对地址基址补全与路径编码规则保持不变。当前不支持 `/@s` 分享路径、受保护路径密码或 `forward_client_ip`。
 - 带后台页面的插件必须校验 `context.admin`，并通过宿主 `admin_pages` 注册菜单；iframe 页面应跟随宿主主题且不重复页面主标题。
 
@@ -366,6 +367,7 @@ test_connection() -> JSON
 - 缓存页区分“短链”和“插件解析”缓存键，支持刷新和全局清除；插件页提供按插件清理缓存。
 - 操作审计记录插件管理操作和实际操作者；详情通过“查看详情”弹窗展示，不在表格中直接堆 JSON。
 - 访问记录继续倒序编号、分页展示；目标地址 query 值脱敏。
+- 插件仓库发布由独立 CI/Release 完成，主仓库发布不打包插件 ZIP；插件包由管理员在后台安装或升级。
 
 ## 9. 后续路线
 
@@ -377,7 +379,7 @@ test_connection() -> JSON
 - 完善密钥轮换与旧版本密文兼容，评估环境变量引用或外部密钥管理。
 - 评估 OpenList `/@s` 分享路径、受保护路径密码和显式 `forward_client_ip`。
 - 为插件管理页面增加更严格的内容安全策略（CSP）与可选沙箱属性，评估插件声明式表单页能力。
-- 补充官方插件版本兼容矩阵、升级说明和发布流程。
+- 补充官方插件版本兼容矩阵与升级说明。
 
 ### 9.2 生态扩展（原 Phase 3）
 

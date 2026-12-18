@@ -21,6 +21,7 @@
 
 - `cmd/server` 只做依赖装配和启动。
 - `internal/httpapi` 按职责拆文件：认证、短链、目标探测配置、用户、API Key、会话、缓存、统计、设置与插件管理 API；只负责编排参数、权限和响应，不在其中写具体插件特判。
+- 主仓库 Go 模块路径固定为 `github.com/lyimoexiao/shorturl`；新增 import 必须使用该前缀，不使用旧的无域名模块路径。
 - `internal/httpapi/plugin_runtime.go` 只编排首页、挑战验证、插件公开/管理 HTTP 转发、插件页面菜单与资源浏览，不包含任何具体插件业务。
 - `internal/store` 负责数据库连接、迁移、初始化和清理，不依赖 HTTP。
 - `internal/linkutil` 负责短码校验、域名/请求 Host 规范化、短链与缓存键生成；必须被 HTTP、插件建链和存储迁移共用，不能各自实现一套域名规则。
@@ -63,12 +64,16 @@
 - 插件包上传限制请求体为 32 MiB 加 1 MiB 开销；ZIP 最大 32 MiB、最多 32 个非目录条目，只允许顶层文件，拒绝路径穿越、反斜杠和重复条目；Manifest 最大 512 KiB，WASM 最大 24 MiB，入口必须符合 WASM magic 与可选 SHA-256。
 - 插件通过 `links.write` 宿主函数 `shorturl_create_link` 创建短链时，宿主必须再次校验链接写入权限、插件启用状态、目标 URL、短码、域名注册、缓存 TTL 范围和唯一冲突；管理路由携带的审计操作者只能由宿主上下文传递，不能通过插件 HTTP 请求字段注入。
 - 挑战通过 Cookie 必须由宿主 HMAC 签名并绑定插件 ID、配置修订号与过期时间；有效期限制在 1 分钟到 24 小时，配置修订变化后自动失效。
+- Passkey 接口必须校验 `challenge_id` 对应的服务端挑战（5 分钟有效、按 `kind` 区分、一次消费即删除）与注册/登录类型，不接受客户端传入的挑战或用户 ID；挑战存入 `passkey_challenges`，过期后由清理任务或下一次创建挑战时删除。
+- Passkey 的 RP ID / Origin 必须从运行时 `server_url`、`SERVER_URL` 或请求 `Origin`/代理头推导并校验：除 `localhost` 外必须为 HTTPS，禁止 IP 地址；配置了外部访问地址时请求 Origin 主机名必须一致。WebAuthn 校验使用 `go-webauthn/webauthn`，必须验证用户存在（UV）且凭据可发现（resident key）。
 
 ### 2.4 安全
 
 - 密码使用 bcrypt，不记录明文密码，不在 JSON 中返回 `PasswordHash`。
 - 密码最小长度读取运行时设置（`password_min_length`，默认 8，范围 8–64），创建用户与修改密码使用同一规则；前端校验和后端校验必须一致。
 - 会话 token 与 API Key 只保存哈希；原始值仅在生成时返回一次。
+- Passkey 凭据记录只保存公钥等 WebAuthn 数据，`credential_json` 与公钥不得出现在管理 API 响应、审计详情或日志中；登录成功后必须写回更新后的 `sign_count` 与 `last_used_at`，并复用统一的会话创建逻辑（`createSession`）。
+- Passkey 登录失败（挑战无效/过期、凭据不存在、用户停用、签名/Origin/RP ID 校验失败）统一返回 401 通用错误，不泄露账号或凭据是否存在；Passkey 管理只允许操作当前用户自己的凭据。
 - 会话 Cookie 保持 `HttpOnly`、`SameSite=Lax`，TLS 下 `Secure`。
 - 会话时长读取 `session_ttl_hours`；滑动续期只在 `session_sliding_ttl` 开启且 Cookie 会话剩余有效期不足一半时执行，并同步数据库 `expires_at` 与 Set-Cookie。
 - 客户端 IP 必须统一通过 `Server.clientIP` 按 `client_ip_source` 读取；代理头（`CF-Connecting-IP`、`X-Real-IP`、`X-Forwarded-For`）和 `custom` 模式下的自定义请求头只应在可信反向代理之后启用，默认 `auto` 的优先级与 `remote` 直连模式必须保持明确。
@@ -94,6 +99,7 @@
 - 短链更新/删除时清理插件解析缓存；全局清缓存必须同时清空短链缓存、插件解析缓存、所有插件运行时和 balancer 健康状态。
 - 删除用户后清理其短链对应缓存和 balancer 状态。
 - 设置修改、缓存清除、API Key 撤销/删除、会话强制注销、登录/退出都应留下审计记录。
+- Passkey 注册写 `create / passkey` 审计，删除写 `delete / passkey` 审计，Passkey 登录写 `login / session` 审计并在详情中记录 `method = passkey` 与凭据名称；审计中不得记录凭据 ID 或公钥内容。
 - 清理访问记录和清理操作审计仅管理员可执行，使用 `DELETE /api/access-logs` / `DELETE /api/audit-logs`，返回删除条数并写入审计；清理操作审计后保留本次清理记录。
 
 ### 2.6 并发与缓存
@@ -173,6 +179,7 @@
 
 - 使用 Element Plus `el-card` + `el-form` 表单，不用自绘登录表单或旧式大面积渐变背景。
 - 表单字段使用 `el-form-item` 的 `label`、`prop`、`rules`，按钮使用 `el-button`。
+- 保留用户名密码登录，同时提供“使用 Passkey 登录”按钮：按钮不能触发表单校验和提交，通过 `el-divider` 与密码登录区分；Passkey 登录无需填写用户名，失败与取消通过 `ElMessage` 给出中文提示，不使用 `ElAlert`。
 - 卡片和页面背景使用 `--el-bg-color-page`、`--el-card-bg-color`、`--el-box-shadow-light` 等主题变量。
 - 右上角提供主题切换圆形 `el-button`，与登录后的主题状态保持同步。
 - 登录成功进入总览；失败用 `ElMessage.error` 显示用户可理解的提示。
@@ -195,6 +202,7 @@
 
 - 新增短链、编辑短链：`el-drawer` 从右侧打开（`direction="rtl"`），不得改回居中弹窗。
 - 新增用户、编辑用户、新增 API Key：按钮触发 `el-dialog`，不要在页面内展开常驻表单。
+- 新增 Passkey：按钮触发 `el-dialog`（使用 `el-form` + `:rules` 填写名称），随后调用浏览器 WebAuthn；删除 Passkey 使用 `ElMessageBox.confirm`。
 - 查看操作审计详情：操作列“查看详情”按钮打开 `el-dialog`。
 - 查看 IP 归属信息：访问记录、操作审计和登录会话表格中的 IP 使用 `el-button link type="primary"`，点击后打开统一的 `IPLookupDialog.vue`（`el-dialog` + `el-descriptions`），展示 IP、国家地区、省/直辖市、城市、区县、ASN、运营商与网络组织；加载时使用 `v-loading`，失败时可重试，空归属使用 `el-empty` / `el-text` 说明，不弹出浏览器提示框、不在表格中展开原始字段。
 - 插件安装、升级：`el-dialog` + `el-upload`；插件配置：右侧 `el-drawer`；插件测试结果：`el-dialog` + 步骤表格；启用插件前用 `ElMessageBox.confirm` 展示权限清单；删除插件、清除插件缓存使用确认框。
@@ -231,6 +239,11 @@
   - 新增用户（用户名、初始密码、角色）
   - 编辑角色、启用状态和修改密码
   - 删除用户（带确认提示和当前用户/最后管理员保护）
+- Passkey 管理（所有已登录用户，路径 `/admin/passkeys`）：
+  - 列表展示名称、同步状态、创建时间、最近使用时间与操作列，使用 `el-table`、`TablePagination`、`v-loading` 与 `el-empty`
+  - “添加 Passkey”使用按钮触发的 `el-dialog` + `el-form`，名称必填且最长 100 字符；浏览器不支持、用户取消或校验失败时用 `ElMessage` 提示
+  - 删除前使用 `ElMessageBox.confirm`，只能删除自己的凭据
+  - WebAuthn 选项与响应转换集中在 `web/src/webauthn.ts`，不得在页面重复实现 Base64URL 转换
 - API Key 管理：
   - 新增时弹窗，创建成功后单独弹窗展示一次原始密钥
   - 有效密钥显示“撤销”
@@ -300,8 +313,9 @@
   - `vendor-axios`
   - 其他 `vendor`
 - 不要把构建产物 `web/dist` 或依赖目录提交到 Git。
-- 主仓库保持 Go 1.23；官方插件模块使用 Go 1.24 以支持 `//go:wasmexport`，构建插件时需要 Go 1.24 或更高版本。插件仓库的 `plugin.wasm`、`dist/` 和 `*.zip` 不提交 Git。
-- Docker 镜像构建使用 `Dockerfile` 多阶段合并 GeoLite2-City、GeoCN 与 GeoLite2-ASN 数据并输出单库；CI 与发布分别由 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 负责。发布 tag 使用 `v*`（首个版本 `v0.0.1`），推送 GHCR 镜像与 GitHub Release 压缩包；合并后的 GeoIP 数据只进入 Docker 镜像。
+- 主仓库 Go 模块基线为 Go 1.26（模块 `github.com/lyimoexiao/shorturl`）；官方插件模块使用 Go 1.24 以支持 `//go:wasmexport`，构建插件时需要 Go 1.24 或更高版本。插件仓库的 `plugin.wasm`、`dist/` 和 `*.zip` 不提交 Git。
+- Docker 镜像构建使用 `Dockerfile` 多阶段合并 GeoLite2-City、GeoCN 与 GeoLite2-ASN 数据并输出单库；CI 与发布分别由 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 负责。发布 tag 使用 `v*`（当前版本 `v0.0.2`），推送 GHCR 镜像与 GitHub Release 压缩包（Linux/macOS tar.gz 与 Windows zip）；合并后的 GeoIP 数据只进入 Docker 镜像。
+- 官方插件仓库同样配置 `.github/workflows/ci.yml` 与 `release.yml`：CI 分插件矩阵执行格式检查、`go vet`、单测、WASM 构建与打包，tag 发布时把全部插件 ZIP 与校验和上传到 Release。
 
 ## 6. Git、许可证与推送
 
@@ -328,6 +342,7 @@ git config --global user.email
 - 推送前确认 `git status` 不含 `data/`、`.env`、`web/dist/`、`web/node_modules/`、临时文件或无关改动。
 - 官方插件仓库使用同一全局 Git 身份、单行 Conventional Commits 和 `main` 分支；推送前确认不包含 `plugin.wasm`、`dist/` 或临时 ZIP。
 - 发布时创建并推送 `v*` tag，确认 GitHub Actions 的 CI/Release 工作流通过、GHCR 镜像可拉取且 GitHub Release 资产完整；不要用发布流程提交任何 `.mmdb` 或 GeoIP 数据文件。
+- 插件仓库发布时同样创建并推送 `v*` tag，确认 Release 包含全部官方插件 ZIP、各自 `.sha256` 与 `checksums.txt`。
 
 ## 7. 验证与交付
 
@@ -340,6 +355,13 @@ gofmt -w cmd internal
 go vet ./...
 go test ./...
 go test -race ./...
+```
+
+发布前额外验证 Windows 交叉编译：
+
+```bash
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /tmp/shorturl.exe ./cmd/server
+CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o /tmp/shorturl-arm64.exe ./cmd/server
 ```
 
 修改前端：
@@ -365,6 +387,7 @@ go test ./internal/...
 修改 UI 时增加实际浏览器验证：
 
 - 登录页 / 主布局 / 对应页面
+- Passkey 登录与 Passkey 管理页（添加弹窗、删除确认、空状态）
 - 亮色与暗色主题
 - 表格分页、弹窗、抽屉、开关和空状态
 - 1200px 响应式断点
@@ -387,6 +410,7 @@ go test ./internal/...
 - [ ] 首页 `/`、403/404/503 插件页面、挑战验证 Cookie、插件公开/管理 HTTP 与 `links.write` 创建短链均经过宿主校验和脱敏；仅管理员路由不得暴露给公开插件路由。
 - [ ] 插件 `admin_pages` 菜单、iframe 主题同步、`list` 字段与嵌套密钥表单、资源浏览 Explorer 均按 Element Plus 规范实现，不重复页面主标题。
 - [ ] 审计记录包含实际操作者和必要详情。
+- [ ] Passkey：挑战一次性且 5 分钟过期、RP ID/Origin/HTTPS/IP 校验正确、UV 与可发现凭据生效、登录失败不泄露账号状态、凭据公钥不回显、删除用户级联清理凭据与挑战、审计记录正确。
 - [ ] 缓存失效和 balancer 状态重置与写入操作同步。
 - [ ] 系统设置经过范围校验并立即刷新运行时、缓存容量/TTL、清理周期和探测健康状态；单链缓存 TTL 在编辑与快速启停时不丢失。
 - [ ] 客户端 IP 来源、访问日志开关/采样、会话滑动续期和密码最小长度均按运行时设置执行，前后端行为一致。
@@ -398,7 +422,8 @@ go test ./internal/...
 - [ ] 访问记录与操作审计的手动清理仅管理员可用，清理操作写入审计，清理审计后保留本次清理记录。
 - [ ] 访问记录“国家地区”列与筛选支持到区县，GeoCN 优先覆盖中国大陆且 GeoLite2 全球兜底；ASN、网络组织、ISP 合并正确且不覆盖地域；Docker 镜像默认加载合并库，仓库与 Release 不包含 `.mmdb`。
 - [ ] 访问记录、操作审计和登录会话的 IP 可点击，IP 归属弹窗包含 ASN、运营商、网络组织，鉴权/参数校验/503 行为正确。
-- [ ] CI 覆盖 Go/前端检查与 Docker 冒烟，`v0.0.1` 发布流程可生成 GitHub Release 并推送 GHCR 多架构镜像。
+- [ ] CI 覆盖 Go/前端检查与 Docker 冒烟；`v*` 发布流程可生成 Linux/macOS/Windows 压缩包与 `checksums.txt`，并推送 GHCR 多架构镜像。
+- [ ] 插件仓库 CI 通过，tag 发布包含全部插件 ZIP 与校验和。
 - [ ] 插件表单由 Schema 驱动，没有 JSON 文本编辑；启用确认、测试弹窗、密钥配置和删除保护符合 Element Plus 规范。
 - [ ] 亮暗主题、侧栏底部切换按钮和图表配色正常。
 - [ ] 没有滥用 `ElAlert`，没有原生弹窗。

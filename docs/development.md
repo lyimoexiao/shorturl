@@ -31,10 +31,11 @@
 
 | 区域 | 选型 | 说明 |
 | --- | --- | --- |
-| 后端语言 | Go 1.23 | 主仓库 `go.mod` |
+| 后端语言 | Go 1.26 | 主仓库 `go.mod`；模块路径 `github.com/lyimoexiao/shorturl` |
 | HTTP 路由 | `github.com/go-chi/chi/v5` | 路由、中间件 |
 | ORM / 数据库 | GORM + `glebarez/sqlite` | 模型迁移与 SQLite |
 | 密码与令牌 | `golang.org/x/crypto/bcrypt`、SHA-256 | 密码与 token 摘要 |
+| Passkey / WebAuthn | `github.com/go-webauthn/webauthn` | 可发现凭据注册与免密登录、挑战校验与凭据签名计数 |
 | GeoIP | `oschwald/maxminddb-golang`、`maxmind/mmdbwriter` | 运行时读取合并库或 GeoLite2 `.mmdb`；`cmd/geomerge` 构建期合并地域、ASN 与运营商 |
 | 插件运行时 | `github.com/extism/go-sdk` + Wazero | 受控 WASM 插件 |
 | 并发去重 | `golang.org/x/sync/singleflight` | 同目标并发解析合并 |
@@ -56,9 +57,9 @@ internal/balancer/          加权轮询、主备选择、HEAD/GET 健康探测�
 internal/cache/             进程内 TTL 缓存、命中统计、前缀删除和清空
 internal/config/            环境变量与默认值
 internal/geo/               合并库与 MaxMind GeoLite2 国家地区读取（含省市区县、ASN、网络组织、ISP）
-internal/httpapi/           Routes、认证、用户、短链、插件、会话、缓存、日志、统计
+internal/httpapi/           Routes、认证与 Passkey、用户、短链、插件、会话、缓存、日志、统计
 internal/linkutil/          短码校验、域名/Host 规范化、短链与缓存键
-internal/model/             User、Session、Link、APIKey、AuditLog、AccessLog、Setting、Plugin
+internal/model/             User、Session、PasskeyCredential、PasskeyChallenge、Link、APIKey、AuditLog、AccessLog、Setting、Plugin
 internal/plugin/            Manifest、插件包、密钥加密、宿主 HTTP、页面/守卫/挑战/浏览/建链能力、WASM 运行时和服务
 internal/settings/          运行时设置 key、默认值、范围校验与解析
 internal/store/             打开 SQLite、AutoMigrate、EnsureAdmin、Cleanup
@@ -66,6 +67,7 @@ web/src/components/         页面组件与功能组件
 web/src/router/             /admin/ history 路由和登录/管理员守卫
 web/src/stores/             session、admin、theme 三个 Pinia store
 web/src/api.ts              Axios 实例与接口响应类型
+web/src/webauthn.ts         Passkey 浏览器能力检测、WebAuthn JSON 编解码与错误文案映射
 web/src/pluginFields.ts     插件 Schema 字段模型、校验和提交转换
 web/src/style.css           全局布局、侧栏主题变量、响应式规则
 docs/                       开发文档和项目规范
@@ -124,6 +126,8 @@ docs/                       开发文档和项目规范
 | --- | --- | --- |
 | `User` | `username` 唯一、`password_hash`、`role`、`active` | 角色为 `admin` 或 `member`；密码哈希永不出现在 JSON 中 |
 | `Session` | `token_hash` 主键、`user_id`、`ip`、`user_agent`、`expires_at` | 数据库中只保存会话 token 的 SHA-256 |
+| `PasskeyCredential` | `user_id`、`name`、`credential_id` 唯一、`credential_json`、`sign_count`、`last_used_at` | WebAuthn 凭据记录；`credential_json` 保存公钥、AAGUID、flags 等完整凭据 JSON，不通过 API 回传 |
+| `PasskeyChallenge` | `id` 主键、`user_id`、`kind`、`session_data_json`、`expires_at` | 一次性 WebAuthn 挑战（`login` / `register`），有效期 5 分钟，验证时在事务内取出并删除 |
 | `Link` | `(domain, code)` 组合唯一、`destination_url`、`routing_mode`、`targets_json`、`probe_*`、`cache_ttl_seconds`、`owner_id`、`rules_json` | `domain` 为空表示通用短链；同一短码可同时存在于不同域名。多目标、探测配置、规则以 JSON 文本保存，API 输出时解析为结构化字段；`cache_ttl_seconds` 为 0 表示跟随全局缓存 TTL。`active` 不带 GORM 默认值，新建停用短链会按传入值持久化 |
 | `APIKey` | `name`、`key_hash`、`prefix`、`last_used_at`、`revoked_at` | 原始密钥只在创建响应中返回一次 |
 | `AuditLog` | `user_id`、`action`、`resource_type`、`resource_id`、`detail_json`、`ip` | 记录管理操作；读取时补充当前用户名 |
@@ -189,6 +193,7 @@ docs/                       开发文档和项目规范
 - 访问记录早于 `access_retention_days` 会被删除。
 - 审计日志早于 `audit_retention_days` 会被删除。
 - 已过期的会话会被删除。
+- 已过期的 Passkey 挑战会被删除；每次创建新挑战时也会顺带清理已过期记录。
 - 管理员可在“系统设置 → 缓存与清理”中通过 `DELETE /api/access-logs` 或 `DELETE /api/audit-logs` 手动清空全部访问记录或操作审计，返回 `{"status":"ok","deleted":N}`；清理操作写入审计，清理操作审计后保留本次清理记录。
 
 插件存储：
@@ -212,6 +217,15 @@ docs/                       开发文档和项目规范
 - `requireAuth` 保护 `/api` 下除登录外的所有路由。
 - `/api/auth/me` 返回当前用户，`/api/auth/logout` 删除当前会话。
 - 登录、退出、会话强制注销及管理操作的客户端 IP 统一通过 `Server.clientIP` 按 `client_ip_source` 读取；默认 `auto` 依次尝试 `CF-Connecting-IP`、`X-Real-IP`、`X-Forwarded-For` 的第一项，再回退到 `RemoteAddr`。`client_ip_source = custom` 时读取 `client_ip_header` 指定请求头的第一项，未配置或缺失时回退到 `RemoteAddr`。
+- 密码登录与 Passkey 登录共用 `Server.createSession` 创建会话并写入 `shorturl_session` Cookie，因此会话时长、滑动续期和强制注销行为一致。
+
+Passkey（WebAuthn，实现位于 [`internal/httpapi/passkeys.go`](../internal/httpapi/passkeys.go)）：
+
+- RP 配置优先取运行时 `server_url`（设置为空时回退 `SERVER_URL` 环境变量），否则按请求 `Origin` 或代理头 / Host 推导；RP ID 为主机名，必须通过 `protocol.ValidateRPID`，除 `localhost` 外必须使用 HTTPS，IP 地址访问会被拒绝。存在已配置的外部访问地址时，请求 Origin 的主机名必须与其一致。
+- 注册（已登录）：`POST /api/auth/passkeys/register/options` 生成可发现凭据注册选项（`residentKey = required`、`userVerification = required`），并写入一次性 `PasskeyChallenge`（`kind = register`，5 分钟有效）；`POST /api/auth/passkeys/register/verify?challenge_id=...` 接收 `{name, credential}`，校验挑战、Origin、RP ID、UV 与重复凭据后保存 `PasskeyCredential`，写入 `create / passkey` 审计。名称必填且不超过 100 字符。
+- 登录（公开）：`POST /api/auth/passkey/login/options` 生成无用户名可发现凭据登录选项与一次性挑战；`POST /api/auth/passkey/login/verify?challenge_id=...` 在事务中消费挑战，按凭据 ID 查找启用用户并校验签名，成功后更新 `sign_count` 与 `last_used_at`，创建会话并写入 `login / session` 审计（详情含 `method = passkey`）。失败统一返回 401，不泄露账号是否存在。
+- 管理（已登录）：`GET /api/auth/passkeys` 只列出当前用户的凭据；`DELETE /api/auth/passkeys/{id}` 只允许删除当前用户自己的凭据，并写入 `delete / passkey` 审计。凭据公钥与内部 JSON 不通过 API 返回。
+- 认证要求：所有 Passkey 必须验证用户存在（UV）且为可发现凭据，因此登录页可以直接免用户名登录；Passkey 是已有账号的补充登录方式，不替代账号创建时的密码。
 
 权限规则：
 
@@ -422,7 +436,8 @@ Manifest 与插件包：
 3. 删除短链。
 4. 删除该用户的 API Key。
 5. 删除该用户的会话。
-6. 删除用户本身。
+6. 删除该用户的 Passkey 凭据与 Passkey 挑战。
+7. 删除用户本身。
 
 事务成功后清理对应短链缓存和负载均衡状态；若删除了短链，同时清理插件解析缓存。审计日志保留，用于追溯历史操作。
 
@@ -479,6 +494,7 @@ Manifest 与插件包：
 - 每个插件的 `scripts/build.sh` 先运行 `go test ./internal/<pkg>`，再以 `CGO_ENABLED=0 GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared` 生成 `plugin.wasm`。
 - `scripts/package.sh` 生成 `dist/<plugin-id>-<version>.zip` 与 `.sha256` 校验文件；`plugin.wasm`、`dist/` 和 ZIP 不提交 Git。
 - 管理后台“插件管理”上传 ZIP 安装或升级，无需手工改文件。
+- 插件仓库 `.github/workflows/ci.yml` 对六个插件分别执行 `gofmt` 检查、`go vet`、`go test`、WASM 构建与 ZIP 打包；`.github/workflows/release.yml` 在推送 `v*` tag 时重新打包全部插件，并把所有 ZIP、各自的 `.sha256` 与汇总 `checksums.txt` 发布到 GitHub Release。构建插件需要 Go 1.24 或更高版本。
 
 ## 8. HTTP 接口清单
 
@@ -492,8 +508,14 @@ Manifest 与插件包：
 | `GET/HEAD/POST /__shorturl/plugins/{id}/*` | 公开 | 转发到插件公开 `http_handle`（`admin=false`） |
 | `/__shorturl/admin/plugins/{id}/*` | 已登录管理员 | `requireAuth` 后转发到插件管理 `http_handle`（`admin=true`，携带审计操作者） |
 | `POST /api/auth/login` | 公开 | 登录并写 Cookie |
+| `POST /api/auth/passkey/login/options` | 公开 | 生成 Passkey 免密登录选项与一次性挑战 |
+| `POST /api/auth/passkey/login/verify` | 公开 | 校验 Passkey 断言、创建会话并写 Cookie（`challenge_id` 查询参数） |
 | `POST /api/auth/logout` | 已登录 | 注销当前会话 |
 | `GET /api/auth/me` | 已登录 | 当前用户 |
+| `GET /api/auth/passkeys` | 已登录 | 当前用户的 Passkey 列表 |
+| `POST /api/auth/passkeys/register/options` | 已登录 | 生成当前用户的 Passkey 注册选项与一次性挑战 |
+| `POST /api/auth/passkeys/register/verify` | 已登录 | 校验并保存 Passkey（`challenge_id` 查询参数，请求体含 `name` 与 `credential`） |
+| `DELETE /api/auth/passkeys/{id}` | 已登录 | 删除当前用户自己的 Passkey |
 | `GET /api/links` | 已登录 | 管理员全部，成员仅自己 |
 | `POST /api/links` | 已登录 | 新建短链（静态/插件目标） |
 | `PUT /api/links/{id}` | 已登录 | 更新短链（含启停） |
@@ -547,6 +569,7 @@ Manifest 与插件包：
 | `/keys` | `keys` | `ApiKeysView` | 需登录 |
 | `/access` | `access` | `LogsView` (`kind=access`) | 需登录 |
 | `/sessions` | `sessions` | `SessionsView` | 需登录 |
+| `/passkeys` | `passkeys` | `PasskeysView` | 需登录 |
 | `/users` | `users` | `UsersView` | 管理员 |
 | `/plugins` | `plugins` | `PluginsView` | 管理员 |
 | `/audit` | `audit` | `LogsView` (`kind=audit`) | 管理员 |
@@ -562,6 +585,7 @@ Manifest 与插件包：
 
 - 固定左侧 Sider，宽度 232px（1200px 以下为 200px）。
 - 品牌区与底部用户区固定，中间 `el-menu` 导航（管理员额外显示用户、插件、审计、缓存、设置，以及 `/api/plugins/pages` 返回的插件管理页面菜单）包裹在 `el-scrollbar` 中，仅菜单滚动。
+- 所有已登录用户都显示“Passkey”菜单，用于管理自己的免密登录凭据。
 - 底部用户下拉提供退出登录；右侧放主题切换圆形 `el-button`，带 Tooltip 和 `aria-label`。
 - 主内容区 `.admin-main` 内使用 `el-scrollbar`，依次渲染 `.page-heading` 标题与 `RouterView`。
 
@@ -571,7 +595,7 @@ Manifest 与插件包：
 
 | Store | 文件 | 职责 |
 | --- | --- | --- |
-| `session` | `web/src/stores/session.ts` | 恢复、登录、退出、当前用户与加载状态 |
+| `session` | `web/src/stores/session.ts` | 恢复、密码登录、Passkey 登录、退出、当前用户与加载状态 |
 | `admin` | `web/src/stores/admin.ts` | 短链、用户、API Key、统计、设置；`loadSettings` 解析 `/api/settings` 字符串 map 为带类型的 `SystemSettings` |
 | `theme` | `web/src/stores/theme.ts` | 亮暗主题、系统偏好、`localStorage` 持久化、`html.dark` 切换 |
 
@@ -587,7 +611,7 @@ Manifest 与插件包：
 
 | 组件 | 职责 |
 | --- | --- |
-| `LoginView.vue` | Element Plus 登录卡片、表单校验、右上角主题切换 |
+| `LoginView.vue` | Element Plus 登录卡片、用户名密码表单、Passkey 登录入口、表单校验、右上角主题切换 |
 | `DashboardView.vue` | 统计卡片、热门短链 ECharts、最近短链表格 |
 | `LinksView.vue` | 短链列表、开关启停、分页、目标摘要、打开新建/编辑抽屉 |
 | `LinkFormDialog.vue` | 右侧 `el-drawer`，编辑路由模式、静态/插件目标、探测、单链缓存 TTL、规则、过期时间 |
@@ -602,6 +626,7 @@ Manifest 与插件包：
 | `LogsView.vue` | 访问记录与操作审计共用视图；服务端分页、倒序序号、审计详情弹窗、可折叠的多维组合筛选（访问记录支持国家地区、省、市、区县组合查询） |
 | `IPLookupDialog.vue` | 可复用的 IP 归属信息弹窗；访问记录、操作审计和会话表格的 IP 点击后调用 `/api/geo/lookup`，以 `el-descriptions` 展示地域、ASN、运营商和网络组织 |
 | `SessionsView.vue` | 查看有效会话和强制注销；IP 可点击查看归属信息 |
+| `PasskeysView.vue` | 管理当前账号的 Passkey：列表、同步状态、添加 Dialog、删除确认 |
 | `UsersView.vue` | 用户列表、新增/编辑弹窗、修改密码、删除 |
 | `CacheView.vue` | 缓存指标（含容量上限与 LRU 淘汰）、短链/插件解析条目表、刷新与清除 |
 | `SettingsView.vue` | 分区配置基础短链、缓存清理、探测默认值、访问会话安全与日志保留等全部运行时设置；“缓存与清理”提供清理访问记录和清理操作审计按钮 |
@@ -704,7 +729,7 @@ go test ./...
 go test -race ./...
 ```
 
-当前主仓库已覆盖 GeoIP 合并与查询（含区县、ASN、网络组织、ISP）、IP 归属接口鉴权与校验、访问记录地域筛选、域名规范化与多域名回退缓存、插件 Manifest/列表字段/包校验、密钥加密（含嵌套路径）、URL 校验、出站安全、页面/守卫/挑战/浏览/建链宿主能力、插件生命周期、缓存 TTL/前缀删除、负载均衡/插件探测和规则匹配的单元测试；官方插件仓库包含各插件逻辑单测。涉及插件运行时、HTTP、探测或缓存的改动还应结合官方插件 ZIP 做端到端验证。
+当前主仓库已覆盖 GeoIP 合并与查询（含区县、ASN、网络组织、ISP）、IP 归属接口鉴权与校验、访问记录地域筛选、域名规范化与多域名回退缓存、插件 Manifest/列表字段/包校验、密钥加密（含嵌套路径）、URL 校验、出站安全、页面/守卫/挑战/浏览/建链宿主能力、插件生命周期、缓存 TTL/前缀删除、负载均衡/插件探测、规则匹配以及 Passkey 注册/登录/挑战重放/Origin 校验/用户级联删除的单元测试；官方插件仓库包含各插件逻辑单测。涉及插件运行时、HTTP、探测或缓存的改动还应结合官方插件 ZIP 做端到端验证。
 
 ### 10.3 浏览器验证清单
 
@@ -723,6 +748,8 @@ go test -race ./...
 11. 插件菜单进入 iframe 页面，亮色/暗色切换时 iframe 同步变化且不重复页面主标题。
 12. 亮色和暗色下页面背景、卡片、表格、表单、抽屉、图表、侧栏均有足够对比度。
 13. 1200px 以下侧栏缩窄且主内容不被遮挡。
+14. 登录页“使用 Passkey 登录”按钮在亮暗主题下排版正常，可通过虚拟认证器或真实设备完成 Passkey 登录。
+15. “Passkey”页面列表、分页、空状态、添加 Passkey 弹窗和删除确认正常；删除后凭据不再可用。
 
 ### 10.4 测试数据
 
@@ -742,7 +769,7 @@ DATA_DIR=$(mktemp -d) go run ./cmd/server
 - 运行时默认环境：`DATA_DIR=/app/data`、`GEOIP_DB=/app/geo/shorturl-geo.mmdb`、`LISTEN_ADDR=:8080`。镜像提供 `/health` 健康检查；持久化 SQLite、插件与密钥请挂载 `/app/data`。
 - 合并数据只存在 Docker 镜像中，不提交 Git，也不打进 Release 压缩包。更新 GeoIP 数据时可在构建时覆盖 `GEOLITE_CITY_URL` / `GEOLITE_CITY_SHA256`、`GEOLITE_ASN_URL` / `GEOLITE_ASN_SHA256`、`GEOCN_URL` / `GEOCN_SHA256`、`GEOCN_DIVISIONS_URL` / `GEOCN_DIVISIONS_SHA256` 构建参数。
 - [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 在推送 `main` 和 Pull Request 时运行：Go 格式检查、`go vet ./...`、`go test -race ./...`；前端 `pnpm install --frozen-lockfile`、`pnpm run lint`、`pnpm run build`；Docker 构建（单平台无推送）并启动容器验证 `/health`、`/admin/` 与 `ShortURL-GeoIP` 合并库加载日志。
-- [`.github/workflows/release.yml`](../.github/workflows/release.yml) 由 `v*` tag 触发：先生成 `linux/amd64`、`linux/arm64`、`darwin/amd64`、`darwin/arm64` 的 `shorturl_<version>_<os>_<arch>.tar.gz`、`checksums.txt` 并发布 GitHub Release；同时构建并推送多架构镜像到 `ghcr.io/<owner>/<repo>`，标签包含 `v<tag>`、`<version>`、`<major>.<minor>` 和 `latest`。首个发布版本为 `v0.0.1`。
+- [`.github/workflows/release.yml`](../.github/workflows/release.yml) 由 `v*` tag 触发：为 `linux/amd64`、`linux/arm64`、`darwin/amd64`、`darwin/arm64` 生成 `shorturl_<version>_<os>_<arch>.tar.gz`，为 `windows/amd64`、`windows/arm64` 生成包含 `shorturl.exe` 的 `shorturl_<version>_windows_<arch>.zip`，统一写入 `checksums.txt` 并发布 GitHub Release；同时构建并推送多架构镜像到 `ghcr.io/<owner>/<repo>`，标签包含 `v<tag>`、`<version>`、`<major>.<minor>` 和 `latest`。当前发布版本为 `v0.0.2`。
 
 ## 11. 修改不同类型功能时的检查点
 
@@ -806,3 +833,4 @@ DATA_DIR=$(mktemp -d) go run ./cmd/server
 - GeoIP 是可选的；没有 `.mmdb` 文件时，地域规则不会匹配，IP 归属接口返回 503。合并库中中国大陆 IP 由 GeoCN 覆盖，精度取决于 GeoCN 是否提供区县；非中国大陆 IP 来自 GeoLite2-City，通常到国家、省级和城市，不保证有区县；ASN 与网络组织来自 GeoLite2-ASN，运营商 `isp` 仅在 GeoCN 有值时返回。默认合并库只随 Docker 镜像发布，Release 二进制压缩包不包含 GeoIP 数据。
 - 管理后台目前为简体中文界面，Element Plus 使用 `zhCn` locale。
 - 主题偏好保存在浏览器本地，不随账号跨设备同步。
+- Passkey 登录需要 HTTPS 或 `localhost`，不支持 IP 地址；账号仍需先以密码方式创建。Passkey 凭据 JSON 随 SQLite 数据库保存，未额外做字段级加密，数据库文件应按敏感数据保护。管理员不能查看或管理其他用户的 Passkey，只能通过删除用户级联清理。

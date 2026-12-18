@@ -11,7 +11,8 @@
 
 ## 项目基线
 
-- 后端：Go 1.23、chi、GORM、SQLite（WAL）、进程内 TTL 缓存、MaxMind GeoIP（支持 GeoLite2-City + GeoCN + GeoLite2-ASN 合并库）、Extism/Wazero WASM 插件运行时。
+- 后端：Go 1.26、chi、GORM、SQLite（WAL）、进程内 TTL 缓存、MaxMind GeoIP（支持 GeoLite2-City + GeoCN + GeoLite2-ASN 合并库）、Extism/Wazero WASM 插件运行时、WebAuthn（`github.com/go-webauthn/webauthn`）。
+- Go 模块路径：`github.com/lyimoexiao/shorturl`。
 - 前端：Vue 3、TypeScript、Vite、Element Plus、Pinia、Vue Router、Axios、ECharts；包管理使用 pnpm 10.34.10（`web/pnpm-lock.yaml`）。
 - 管理后台入口：`/admin/`；API 前缀：`/api`；短链跳转：`/{code}`。
 - 默认存储：`data/shorturl.db`（含运行时 `settings` 表）；默认缓存：进程内 TTL + LRU 缓存。
@@ -19,8 +20,8 @@
 - 许可证：MIT，见 `LICENSE`。
 - 远端：`origin`，分支：`main`。
 - 默认 Docker 镜像在构建期合并 GeoLite2-City（P3TERX `2026.12.16`）、GeoCN（`v26.4.19`）与 GeoLite2-ASN（P3TERX `2026.12.16`），中国大陆优先使用 GeoCN 并可精确到区县，同时提供 ASN、网络组织与 GeoCN 运营商；合并库只打包进 Docker 镜像，不提交 Git 或 Release 压缩包。
-- CI 位于 `.github/workflows/ci.yml`，推送 `v*` tag 触发 `.github/workflows/release.yml`，发布 GitHub Release 并推送 `ghcr.io/lyimoexiao/shorturl` 多架构镜像。
-- 官方插件仓库（已实现）：`https://github.com/lyimoexiao/shorturl-plugins`；包含 `official.openlist`、`official.custom-pages`、`official.challenge`、`official.interstitial`、`official.public-links`、`official.multidomain` 六个官方插件。主仓库保持 Go 1.23；插件模块使用 Go 1.24 构建 WASM（`//go:wasmexport`）。
+- CI 位于 `.github/workflows/ci.yml`，推送 `v*` tag 触发 `.github/workflows/release.yml`，发布 GitHub Release（Linux/macOS `.tar.gz` 与 Windows `.zip`）并推送 `ghcr.io/lyimoexiao/shorturl` 多架构镜像。当前主仓库版本：`v0.0.2`。
+- 官方插件仓库（已实现）：`https://github.com/lyimoexiao/shorturl-plugins`；包含 `official.openlist`、`official.custom-pages`、`official.challenge`、`official.interstitial`、`official.public-links`、`official.multidomain` 六个官方插件。插件模块使用 Go 1.24 构建 WASM（`//go:wasmexport`）；插件仓库 CI 对六个插件执行格式、vet、单测、WASM 构建与打包，推送 `v*` tag 时将全部插件 ZIP 发布到 GitHub Release。
 
 ## 不可擅自改变的产品决策
 
@@ -39,7 +40,8 @@
 - 访问记录的国家/地区字段统一展示为“国家地区”，同时保存国家地区代码/名称与省/直辖市、城市、区县；筛选支持国家地区、省、市、区县与其他条件组合查询。
 - 访问记录、操作审计和登录会话表格中的 IP 是可点击的 Element Plus 链接，点击后通过受保护的 `/api/geo/lookup?ip=...` 打开 `el-dialog`，用 `el-descriptions` 展示国家地区、省市区县、ASN、运营商、网络组织等信息；禁止在表格中堆砌归属字段或直接展示原始 JSON。
 - 操作审计必须显示操作用户；有操作详情时在操作列提供“查看详情”，点击后用 `el-dialog` + `el-descriptions` 展示，不把 JSON 堆在表格单元格里。
-- 用户删除必须真正落库并级联清理短链、访问记录、API Key 和会话；现存用户不得被显示成“已删除用户”。已删除用户的历史审计才使用 `已删除用户 #<id>` 兜底。
+- 用户删除必须真正落库并级联清理短链、访问记录、API Key、会话、Passkey 凭据与 Passkey 挑战；现存用户不得被显示成“已删除用户”。已删除用户的历史审计才使用 `已删除用户 #<id>` 兜底。
+- 支持 Passkey（WebAuthn）免密登录与个人 Passkey 管理；登录页保留密码登录并提供“使用 Passkey 登录”，已登录用户可在 `/admin/passkeys` 添加、查看与删除自己的凭据。Passkey 要求 HTTPS 或 `localhost`，不支持 IP 地址。
 - API Key 必须先撤销再删除；未撤销的密钥删除请求必须被拒绝。
 - 多目标分发支持 `single`、`round_robin`、`failover`；负载均衡可独立开关存活探测，主备模式始终探测；正常状态码必须可配置。
 - 管理后台必须能查看会话、强制注销、查看缓存状态与清除缓存，并在“系统设置”统一配置基础短链参数、缓存 TTL/容量、清理周期、探测默认值、访问日志开关/采样、客户端 IP 来源（含自定义请求头）、会话时长/滑动续期、密码最小长度和日志保留时间。
@@ -72,7 +74,7 @@
 | `internal/config` | 环境变量配置 |
 | `internal/model` | GORM 模型与持久化字段 |
 | `internal/store` | SQLite 打开、迁移、默认数据、清理任务 |
-| `internal/httpapi` | 路由、认证、业务处理器、校验、审计 |
+| `internal/httpapi` | 路由、认证与 Passkey、业务处理器、校验、审计 |
 | `internal/linkutil` | 短码校验、域名/Host 规范化、短链与缓存键生成 |
 | `internal/balancer` | 加权轮询、主备选择、健康探测 |
 | `internal/cache` | 进程内 TTL 缓存与状态统计 |
@@ -83,6 +85,7 @@
 | `web/src/stores` | Pinia 状态层（会话、后台数据、主题） |
 | `web/src/router` | Vue Router 懒加载路由与权限守卫 |
 | `web/src/pluginFields.ts` | 插件 Schema 字段模型、校验规则与提交转换 |
+| `web/src/webauthn.ts` | Passkey 浏览器能力检测、WebAuthn JSON 编解码与错误文案映射 |
 | `web/src/api.ts` | 共享 Axios 实例与接口类型 |
 | `web/src/style.css` | 全局布局、主题变量和组件补充样式 |
 | `docs` | 面向 Agent 和开发者的架构与规范文档 |
@@ -96,8 +99,8 @@
 1. 确认需求对应的真实运行路径，从输入、校验、持久化、缓存到界面展示完整追踪。
 2. 优先修复根因，不覆盖症状；检查同模式的其他调用点和同类页面是否也需要一并处理。
 3. 保持改动聚焦，不顺手重构无关代码，不改变用户没有要求改变的产品决策。
-4. 修改前端时同步检查 Element Plus 组件用法、中文 locale、暗色模式、分页、空状态、响应式布局，以及插件 Schema 表单和密钥不回显行为。
-5. 修改后端时同步检查权限、资源归属、审计记录、缓存失效、插件运行时关闭和负载均衡状态重置。
+4. 修改前端时同步检查 Element Plus 组件用法、中文 locale、暗色模式、分页、空状态、响应式布局，以及 Passkey 流程、插件 Schema 表单和密钥不回显行为。
+5. 修改后端时同步检查权限、资源归属、审计记录、缓存失效、Passkey 挑战与 Origin/RP 校验、插件运行时关闭和负载均衡状态重置。
 6. 运行对应验证；涉及 UI 时在浏览器中实际查看亮暗两种主题。
 7. 更新受影响的文档，检查 diff 中只有本次目标文件。
 
@@ -110,6 +113,8 @@ gofmt -w cmd internal
 go vet ./...
 go test ./...
 go test -race ./...
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /tmp/shorturl.exe ./cmd/server
+CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o /tmp/shorturl-arm64.exe ./cmd/server
 ```
 
 如需本地验证合并库，可运行 `go run ./cmd/geomerge -out /tmp/shorturl-geo.mmdb`，临时下载的文件不要提交；Docker 构建会自动完成相同的合并流程。
@@ -126,10 +131,10 @@ pnpm run build
 官方插件仓库（需要 Go 1.24 或更高版本）：
 
 ```bash
-cd <shorturl-plugins>/plugins/openlist
-go test ./internal/openlist
-./scripts/build.sh
-./scripts/package.sh
+cd <shorturl-plugins>
+for dir in plugins/*; do
+  (cd "$dir" && go vet ./... && go test ./... && bash scripts/package.sh)
+done
 ```
 
 后端测试和破坏性实验使用临时 `DATA_DIR`，不要直接操作或提交 `data/`。涉及插件、并发、探测或缓存时，使用本地假 OpenList 服务和临时插件 ZIP 做端到端验证，并优先运行 `go test -race ./...`。
@@ -154,11 +159,14 @@ go test ./internal/openlist
 - 是否保留了固定侧栏、中文 Element Plus、右侧短链 Drawer、分页、审计详情和主题切换位置等既有决策？
 - 是否没有滥用 `ElAlert`、没有手写基础表单控件、没有把 JSON 直接暴露给用户编辑？
 - 表格中的 IP 是否可点击并通过 `el-dialog` + `el-descriptions` 展示归属信息，包含 ASN、运营商与网络组织，且亮暗主题、加载与无数据状态正常？
+- Passkey：挑战一次性且 5 分钟过期、RP ID/Origin/HTTPS/IP 校验正确、UV 与可发现凭据生效、登录失败不泄露账号状态、凭据公钥不回显、删除用户级联清理凭据与挑战、登录与审计流程是否正常？
 - 系统设置是否覆盖全部运行时配置、保存后立即生效并刷新 store；单链缓存 TTL 是否在新建/编辑和快速启停中保持正确？
 - 插件配置和目标表单是否由 Schema 驱动、密钥是否不回显且留空保持原值、管理员权限与成员可用是否在服务端校验？
 - 插件解析失败是否返回通用 503、解析 URL 是否复验、访问日志是否脱敏，插件变更是否清理运行时/解析缓存并重置 balancer？
 - 是否检查了亮色、暗色、登录页、表格、弹窗和抽屉？
 - `pnpm run lint`、`pnpm run build`、`go vet ./...`、`go test ./...`、`go test -race ./...` 是否按影响范围通过？
+- Windows `amd64` / `arm64` 交叉编译是否通过，发布工作流是否生成对应 `.zip` 与 `checksums.txt`？
 - 受影响官方插件（OpenList、自定义页面、验证挑战、中间页、公共短链、多域名短链）的单测、WASM 构建和 ZIP 打包是否通过？
+- 插件仓库 CI/Release 工作流是否覆盖全部插件 ZIP、各自 SHA-256 与汇总 `checksums.txt`？
 - 文档是否与当前行为一致？
 - 最终回复是否简洁说明了变更、验证结果和提交哈希？
