@@ -40,6 +40,9 @@ AGENTS.md               Coding Agent 开发入口
 - [AGENTS.md](AGENTS.md)：Agent 必读入口与工作流程
 - [开发文档](docs/development.md)：架构、数据模型、运行流程与当前边界
 - [项目规范](docs/code-standards.md)：Element Plus、界面交互、分包、Git 与验证规范
+- [插件生态规划](docs/plugin-roadmap.md)：动态插件目标、插件宿主与 OpenList 首个官方插件规划（尚未实现）
+
+插件生态仍在规划中，规划覆盖动态跳转目标、版本化插件契约、权限与密钥隔离，以及基于 OpenList HTTP API 解析下载直链的首个官方插件。官方插件仓库已创建：[lyimoexiao/shorturl-plugins](https://github.com/lyimoexiao/shorturl-plugins)。
 
 ## 开发运行
 

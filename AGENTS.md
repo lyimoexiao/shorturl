@@ -4,7 +4,8 @@
 
 1. [开发文档](docs/development.md)：当前架构、数据模型、运行流程与功能边界。
 2. [项目规范](docs/code-standards.md)：代码、Element Plus 页面、交互、构建与提交流程规范。
-3. 与任务直接相关的源码与配置，不要只读文档后猜测实现。
+3. [插件生态规划](docs/plugin-roadmap.md)：动态插件目标、插件宿主与 OpenList 官方插件规划；该文档描述未来方案，不是当前已实现能力。
+4. 与任务直接相关的源码与配置，不要只读文档后猜测实现。
 
 如果改动改变了接口、状态流转、权限、数据模型或用户可见行为，必须在同一次变更中同步更新文档。
 
@@ -17,6 +18,7 @@
 - 前端 Lint：`@antfu/eslint-config`；后端格式与检查：`gofmt`、`go vet`、`go test`。
 - 许可证：MIT，见 `LICENSE`。
 - 远端：`origin`，分支：`main`。
+- 官方插件仓库（筹备中）：`https://github.com/lyimoexiao/shorturl-plugins`；首个官方插件规划为 OpenList 动态下载直链插件，尚未实现。
 
 ## 不可擅自改变的产品决策
 
