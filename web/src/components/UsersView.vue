@@ -113,7 +113,7 @@ async function deleteUser(user: User) {
 <template>
   <div class="page-view">
     <el-card shadow="never">
-      <template #header><div class="card-header"><div><strong>用户管理</strong><el-text type="info" size="small">管理成员、角色和登录状态</el-text></div><el-button type="primary" @click="openCreate">新增用户</el-button></div></template>
+      <template #header><div class="card-header"><el-text type="info" size="small">管理成员、角色和登录状态</el-text><el-button type="primary" @click="openCreate">新增用户</el-button></div></template>
       <el-table :data="pagedUsers" stripe>
         <el-table-column prop="username" label="用户名" min-width="180" />
         <el-table-column prop="role" label="角色" width="120"><template #default="scope"><el-tag effect="plain">{{ scope.row.role }}</el-tag></template></el-table-column>

@@ -80,7 +80,7 @@ async function remove(link: Link) {
 <template>
   <div class="page-view">
     <el-card shadow="never">
-      <template #header><div class="card-header"><div><strong>短链列表</strong><el-text type="info" size="small">支持多目标负载均衡、主备探测及 GeoIP、UA、Referer 规则</el-text></div><el-button type="primary" @click="openCreate">新建短链</el-button></div></template>
+      <template #header><div class="card-header"><el-text type="info" size="small">支持多目标负载均衡、主备探测及 GeoIP、UA、Referer 规则</el-text><el-button type="primary" @click="openCreate">新建短链</el-button></div></template>
       <el-table :data="pagedLinks" v-loading="admin.loading" stripe>
         <el-table-column prop="code" label="短码" width="130"><template #default="scope"><el-link :href="scope.row.short_url" target="_blank" type="primary">{{ scope.row.code }}</el-link></template></el-table-column>
         <el-table-column prop="destination_url" label="主目标地址" min-width="240" show-overflow-tooltip />

@@ -45,7 +45,7 @@ onMounted(loadSessions)
 
 <template>
   <el-card shadow="never">
-    <template #header><div class="card-header"><div><strong>登录会话</strong><el-text type="info" size="small">查看当前有效会话，管理员可强制注销其他用户的登录</el-text></div><el-button :icon="Refresh" :loading="loading" @click="loadSessions">刷新</el-button></div></template>
+    <template #header><div class="card-header"><el-text type="info" size="small">查看当前有效会话，管理员可强制注销其他用户的登录</el-text><el-button :icon="Refresh" :loading="loading" @click="loadSessions">刷新</el-button></div></template>
     <el-table :data="pagedSessions" v-loading="loading" stripe>
       <el-table-column label="用户" min-width="150"><template #default="scope"><el-space><span>{{ scope.row.username }}</span><el-tag size="small" effect="plain">{{ scope.row.role === 'admin' ? '管理员' : '成员' }}</el-tag></el-space></template></el-table-column>
       <el-table-column prop="ip" label="IP" width="150"><template #default="scope">{{ scope.row.ip || '-' }}</template></el-table-column>

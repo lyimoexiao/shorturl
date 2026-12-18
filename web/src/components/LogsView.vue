@@ -59,7 +59,7 @@ function openAuditDetail(log: AuditLog) {
   <el-card shadow="never">
     <template #header>
       <div class="card-header">
-        <strong>{{ kind === 'access' ? '访问记录' : '操作审计' }}</strong>
+        <el-text type="info" size="small">{{ kind === 'access' ? '按访问时间倒序展示' : '按操作时间倒序展示' }}</el-text>
         <el-tag size="small" type="info" effect="plain">最近 500 条</el-tag>
       </div>
     </template>

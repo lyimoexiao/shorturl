@@ -74,7 +74,7 @@ onMounted(loadStatus)
     <el-card shadow="never">
       <template #header>
         <div class="card-header">
-          <div><strong>内存缓存</strong><el-text type="info" size="small">当前已缓存的短链解析结果及剩余有效期</el-text></div>
+          <el-text type="info" size="small">当前已缓存的短链解析结果及剩余有效期</el-text>
           <el-space>
             <el-button :icon="Refresh" :loading="loading" @click="loadStatus">刷新</el-button>
             <el-button type="danger" plain :icon="Delete" :loading="clearing" @click="clearCache">清除缓存</el-button>
