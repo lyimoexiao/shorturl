@@ -12,7 +12,7 @@
 ## 项目基线
 
 - 后端：Go 1.23、chi、GORM、SQLite（WAL）、进程内 TTL 缓存、MaxMind GeoIP（支持 GeoLite2-City + GeoCN + GeoLite2-ASN 合并库）、Extism/Wazero WASM 插件运行时。
-- 前端：Vue 3、TypeScript、Vite、Element Plus、Pinia、Vue Router、Axios、ECharts。
+- 前端：Vue 3、TypeScript、Vite、Element Plus、Pinia、Vue Router、Axios、ECharts；包管理使用 pnpm 10.34.10（`web/pnpm-lock.yaml`）。
 - 管理后台入口：`/admin/`；API 前缀：`/api`；短链跳转：`/{code}`。
 - 默认存储：`data/shorturl.db`（含运行时 `settings` 表）；默认缓存：进程内 TTL + LRU 缓存。
 - 前端 Lint：`@antfu/eslint-config`；后端格式与检查：`gofmt`、`go vet`、`go test`。
@@ -113,8 +113,9 @@ go test -race ./...
 
 ```bash
 cd web
-npm run lint
-npm run build
+pnpm install --frozen-lockfile
+pnpm run lint
+pnpm run build
 ```
 
 官方插件仓库（需要 Go 1.24 或更高版本）：
@@ -152,7 +153,7 @@ go test ./internal/openlist
 - 插件配置和目标表单是否由 Schema 驱动、密钥是否不回显且留空保持原值、管理员权限与成员可用是否在服务端校验？
 - 插件解析失败是否返回通用 503、解析 URL 是否复验、访问日志是否脱敏，插件变更是否清理运行时/解析缓存并重置 balancer？
 - 是否检查了亮色、暗色、登录页、表格、弹窗和抽屉？
-- `npm run lint`、`npm run build`、`go vet ./...`、`go test ./...`、`go test -race ./...` 是否按影响范围通过？
+- `pnpm run lint`、`pnpm run build`、`go vet ./...`、`go test ./...`、`go test -race ./...` 是否按影响范围通过？
 - 官方 OpenList 插件的单测、WASM 构建和 ZIP 打包是否通过？
 - 文档是否与当前行为一致？
 - 最终回复是否简洁说明了变更、验证结果和提交哈希？

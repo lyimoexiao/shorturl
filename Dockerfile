@@ -37,10 +37,11 @@ RUN mkdir -p /out/geo /tmp/geomerge && /out/geomerge \
 FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS web-builder
 
 WORKDIR /src/web
-COPY web/package.json web/package-lock.json ./
-RUN --mount=type=cache,target=/root/.npm npm ci
+COPY web/package.json web/pnpm-lock.yaml ./
+RUN corepack enable && corepack prepare pnpm@10.34.10 --activate
+RUN --mount=type=cache,target=/root/.local/share/pnpm/store pnpm install --frozen-lockfile
 COPY web/ ./
-RUN npm run build
+RUN pnpm run build
 
 FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS server-builder
 

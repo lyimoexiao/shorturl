@@ -2,6 +2,7 @@
   "name": "shorturl-admin",
   "private": true,
   "version": "0.0.1",
+  "packageManager": "pnpm@10.34.10",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -25,5 +26,11 @@
     "typescript": "^5.7.2",
     "vite": "^6.0.7",
     "vue-tsc": "^3.4.3"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild",
+      "vue-demi"
+    ]
   }
 }

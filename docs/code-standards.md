@@ -273,9 +273,10 @@
 ## 5. ESLint、TypeScript 与构建
 
 - 前端 ESLint 必须使用 `@antfu/eslint-config`，配置文件为 `web/eslint.config.mjs`。
+- 前端包管理必须使用 pnpm 10.34.10，锁文件为 `web/pnpm-lock.yaml`，不得新增 `package-lock.json`。
 - 不要关闭规则来绕过问题；修复实际代码。当前项目保留的少量规则关闭项不要随意扩大。
 - TypeScript 使用 `strict: true`，不引入隐式 `any` 或忽略类型错误。
-- `npm run build` 必须通过 `vue-tsc --noEmit` 和 Vite 构建。
+- `pnpm run build` 必须通过 `vue-tsc --noEmit` 和 Vite 构建。
 - 路由继续使用动态 `import()` 懒加载。
 - Vite 分包保持：
   - `vendor-vue`
@@ -330,8 +331,9 @@ go test -race ./...
 
 ```bash
 cd web
-npm run lint
-npm run build
+pnpm install --frozen-lockfile
+pnpm run lint
+pnpm run build
 ```
 
 修改插件宿主或官方插件时，还要在插件仓库运行：
@@ -381,7 +383,7 @@ go test ./internal/openlist
 - [ ] 插件表单由 Schema 驱动，没有 JSON 文本编辑；启用确认、测试弹窗、密钥配置和删除保护符合 Element Plus 规范。
 - [ ] 亮暗主题、侧栏底部切换按钮和图表配色正常。
 - [ ] 没有滥用 `ElAlert`，没有原生弹窗。
-- [ ] `npm run lint`、`npm run build`、必要的 Go 检查（含 `go test -race ./...`）通过。
+- [ ] `pnpm run lint`、`pnpm run build`、必要的 Go 检查（含 `go test -race ./...`）通过。
 - [ ] 官方 OpenList 插件单测、WASM 构建和 ZIP 打包通过。
 - [ ] 文档、README 与当前实现一致。
 - [ ] 提交只含预期文件，使用全局 Git 配置，提交信息为简短单行 Conventional Commit。

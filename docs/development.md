@@ -571,10 +571,12 @@ Manifest 与插件包：
 
 ### 10.1 运行
 
+前端包管理使用 pnpm 10.34.10，版本由 `web/package.json` 的 `packageManager` 声明。
+
 ```bash
 cd web
-npm install
-npm run dev
+pnpm install
+pnpm run dev
 ```
 
 另开终端：
@@ -589,7 +591,7 @@ go run ./cmd/server
 go run ./cmd/geomerge -out data/shorturl-geo.mmdb
 ```
 
-注意：当前 `vite.config.ts` 同时把 `/admin` 代理到了 `8080`。在已经存在 `web/dist` 时，访问 `http://localhost:5173/admin/` 会返回 Go 提供的构建产物，而不是 Vite 的实时源码页面。验证前端改动时请先重新执行 `npm run build`，不要误以为 HMR 已更新页面；如果要调试 Vite 源码页面，应先确认请求实际命中哪一侧。
+注意：当前 `vite.config.ts` 同时把 `/admin` 代理到了 `8080`。在已经存在 `web/dist` 时，访问 `http://localhost:5173/admin/` 会返回 Go 提供的构建产物，而不是 Vite 的实时源码页面。验证前端改动时请先重新执行 `pnpm run build`，不要误以为 HMR 已更新页面；如果要调试 Vite 源码页面，应先确认请求实际命中哪一侧。
 
 官方 OpenList 插件在独立仓库构建：
 
@@ -604,11 +606,12 @@ cd shorturl-plugins/plugins/openlist
 
 ```bash
 cd web
-npm run lint
-npm run build
+pnpm install --frozen-lockfile
+pnpm run lint
+pnpm run build
 ```
 
-`npm run build` 会先执行 `vue-tsc --noEmit`，再执行 Vite 构建。
+`pnpm run build` 会先执行 `vue-tsc --noEmit`，再执行 Vite 构建。
 
 ```bash
 gofmt -w cmd internal
@@ -649,10 +652,10 @@ DATA_DIR=$(mktemp -d) go run ./cmd/server
 
 ### 10.5 Docker、CI 与发布
 
-- [`Dockerfile`](../Dockerfile) 使用多阶段构建：`geo-builder` 编译并运行 `cmd/geomerge`，按 SHA-256 校验并下载合并 GeoLite2-City（P3TERX `2026.12.16`）、GeoLite2-ASN（同版本）与 GeoCN（`v26.4.19` + `full.txt`），输出 `/out/geo/shorturl-geo.mmdb`；`web-builder` 执行 `npm ci && npm run build`；`server-builder` 交叉编译 Go 服务；运行镜像基于 Alpine，以非 root 用户运行，内置 `/app/geo/shorturl-geo.mmdb`、`/app/web/dist` 与 `/app/data`。
+- [`Dockerfile`](../Dockerfile) 使用多阶段构建：`geo-builder` 编译并运行 `cmd/geomerge`，按 SHA-256 校验并下载合并 GeoLite2-City（P3TERX `2026.12.16`）、GeoLite2-ASN（同版本）与 GeoCN（`v26.4.19` + `full.txt`），输出 `/out/geo/shorturl-geo.mmdb`；`web-builder` 启用 pnpm 10.34.10 并执行 `pnpm install --frozen-lockfile && pnpm run build`；`server-builder` 交叉编译 Go 服务；运行镜像基于 Alpine，以非 root 用户运行，内置 `/app/geo/shorturl-geo.mmdb`、`/app/web/dist` 与 `/app/data`。
 - 运行时默认环境：`DATA_DIR=/app/data`、`GEOIP_DB=/app/geo/shorturl-geo.mmdb`、`LISTEN_ADDR=:8080`。镜像提供 `/health` 健康检查；持久化 SQLite、插件与密钥请挂载 `/app/data`。
 - 合并数据只存在 Docker 镜像中，不提交 Git，也不打进 Release 压缩包。更新 GeoIP 数据时可在构建时覆盖 `GEOLITE_CITY_URL` / `GEOLITE_CITY_SHA256`、`GEOLITE_ASN_URL` / `GEOLITE_ASN_SHA256`、`GEOCN_URL` / `GEOCN_SHA256`、`GEOCN_DIVISIONS_URL` / `GEOCN_DIVISIONS_SHA256` 构建参数。
-- [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 在推送 `main` 和 Pull Request 时运行：Go 格式检查、`go vet ./...`、`go test -race ./...`；前端 `npm ci`、`npm run lint`、`npm run build`；Docker 构建（单平台无推送）并启动容器验证 `/health`、`/admin/` 与 `ShortURL-GeoIP` 合并库加载日志。
+- [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 在推送 `main` 和 Pull Request 时运行：Go 格式检查、`go vet ./...`、`go test -race ./...`；前端 `pnpm install --frozen-lockfile`、`pnpm run lint`、`pnpm run build`；Docker 构建（单平台无推送）并启动容器验证 `/health`、`/admin/` 与 `ShortURL-GeoIP` 合并库加载日志。
 - [`.github/workflows/release.yml`](../.github/workflows/release.yml) 由 `v*` tag 触发：先生成 `linux/amd64`、`linux/arm64`、`darwin/amd64`、`darwin/arm64` 的 `shorturl_<version>_<os>_<arch>.tar.gz`、`checksums.txt` 并发布 GitHub Release；同时构建并推送多架构镜像到 `ghcr.io/<owner>/<repo>`，标签包含 `v<tag>`、`<version>`、`<major>.<minor>` 和 `latest`。首个发布版本为 `v0.0.1`。
 
 ## 11. 修改不同类型功能时的检查点

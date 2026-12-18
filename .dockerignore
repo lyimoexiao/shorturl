@@ -9,4 +9,6 @@ server
 servere
 web/node_modules
 web/dist
+web/.pnpm-store
+web/pnpm-debug.log
 *.tsbuildinfo

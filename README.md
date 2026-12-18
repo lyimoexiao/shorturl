@@ -71,12 +71,12 @@ AGENTS.md               Coding Agent 开发入口
 
 ## 开发运行
 
-先安装前端依赖并启动 Vite。
+前端使用 pnpm 10.34.10（版本由 `web/package.json` 的 `packageManager` 声明，可通过 `corepack enable` 自动启用）。先安装前端依赖并启动 Vite。
 
 ```bash
 cd web
-npm install
-npm run dev
+pnpm install
+pnpm run dev
 ```
 
 另开终端启动 Go 服务。
@@ -97,8 +97,9 @@ go run ./cmd/server
 
 ```bash
 cd web
-npm run lint
-npm run build
+pnpm install --frozen-lockfile
+pnpm run lint
+pnpm run build
 cd ..
 go run ./cmd/server
 ```
