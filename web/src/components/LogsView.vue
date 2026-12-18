@@ -425,7 +425,6 @@ function openIPLookup(ip?: string) {
       <div class="card-header">
         <el-text type="info" size="small">{{ kind === 'access' ? '按访问时间倒序展示' : '按操作时间倒序展示' }}</el-text>
         <el-space :size="8" align="center">
-          <el-tag size="small" type="info" effect="plain">共 {{ total }} 条</el-tag>
           <el-button
             link
             type="primary"
