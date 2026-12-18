@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 官方插件问题
+    url: https://github.com/lyimoexiao/shorturl-plugins/issues
+    about: OpenList、验证挑战、自定义页面、中间页、公共短链与多域名插件的问题请提交到插件仓库。

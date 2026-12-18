@@ -1,0 +1,79 @@
+name: 问题反馈
+description: 报告短链核心、管理后台或插件宿主的缺陷
+title: "[Bug] "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请确认已搜索现有 Issue，并隐藏日志、截图中的密钥、Cookie、密码和真实用户数据。
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 请清晰描述实际发生了什么，以及你期望的行为。
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开 ...
+        2. 配置 ...
+        3. 点击 ...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 受影响模块
+      options:
+        - 短链跳转 / 规则 / 多目标
+        - 管理后台（前端）
+        - 插件管理 / 插件宿主
+        - 访问记录 / 操作审计 / 统计
+        - 用户 / 会话 / Passkey / API Key
+        - 缓存 / 系统设置
+        - 部署 / Docker / 构建
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      placeholder: 例如 v0.0.3
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: 运行环境
+      placeholder: 操作系统、浏览器、数据库、反向代理、Docker 或二进制部署方式
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志或截图
+      description: 请先隐藏密钥、Cookie、密码和真实用户数据。
+      render: shell
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已搜索现有 Issue，确认这不是重复问题
+          required: true
+        - label: 我已移除日志和截图中的敏感信息
+          required: true
