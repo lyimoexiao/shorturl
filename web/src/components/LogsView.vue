@@ -29,6 +29,10 @@ function formatDateTime(value?: string) {
   return value ? new Date(value).toLocaleString('zh-CN') : '-'
 }
 
+function rowNumber(index: number) {
+  return (currentPage.value - 1) * pageSize.value + index + 1
+}
+
 function auditUser(log?: AuditLog | null) {
   if (!log) return '-'
   if (log.username) return log.username
@@ -60,6 +64,9 @@ function openAuditDetail(log: AuditLog) {
       </div>
     </template>
     <el-table :data="pagedRows" stripe height="calc(100vh - 270px)">
+      <el-table-column label="序号" width="70" align="center">
+        <template #default="scope">{{ rowNumber(scope.$index) }}</template>
+      </el-table-column>
       <template v-if="kind === 'access'">
         <el-table-column prop="code" label="短码" width="110" fixed />
         <el-table-column prop="status" label="状态" width="80">
