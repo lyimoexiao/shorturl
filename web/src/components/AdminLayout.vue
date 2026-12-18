@@ -76,8 +76,14 @@ watch(() => activeMenu.value, loadCurrentView)
     </el-aside>
 
     <el-container>
-      <el-header class="admin-header"><div><el-breadcrumb separator="/"><el-breadcrumb-item>ShortURL</el-breadcrumb-item><el-breadcrumb-item>{{ menuTitle[activeMenu] }}</el-breadcrumb-item></el-breadcrumb><h1>{{ menuTitle[activeMenu] }}</h1></div><div class="header-status"><el-tag type="success" effect="plain">服务正常</el-tag><el-text type="info">{{ new Date().toLocaleDateString('zh-CN') }}</el-text></div></el-header>
-      <el-main class="admin-main"><RouterView /></el-main>
+      <el-main class="admin-main">
+        <div class="page-container">
+          <div class="page-heading">
+            <h1>{{ menuTitle[activeMenu] }}</h1>
+          </div>
+          <RouterView />
+        </div>
+      </el-main>
     </el-container>
   </el-container>
 </template>
