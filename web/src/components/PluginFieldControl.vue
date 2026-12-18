@@ -27,7 +27,7 @@ const inputPlaceholder = computed(() => props.placeholder ?? props.field.placeho
 </script>
 
 <template>
-  <el-switch v-if="field.type === 'boolean'" v-model="booleanValue" :disabled="disabled" />
+  <el-switch v-if="field.type === 'boolean'" v-model="booleanValue" :disabled="disabled" :aria-label="field.label" />
   <el-select v-else-if="field.type === 'select'" v-model="textValue" :placeholder="inputPlaceholder" :disabled="disabled" clearable style="width: 100%">
     <el-option v-for="option in field.options || []" :key="option.value" :label="option.label" :value="option.value" />
   </el-select>
@@ -41,6 +41,7 @@ const inputPlaceholder = computed(() => props.placeholder ?? props.field.placeho
     :placeholder="inputPlaceholder"
     :disabled="disabled"
     controls-position="right"
+    class="plugin-number-control"
     style="width: 100%"
   />
   <el-input

@@ -430,22 +430,71 @@ body {
   gap: 6px;
   width: 100%;
   min-width: 0;
+  line-height: 1.5;
 }
 
 .plugin-field > .el-text {
   display: block;
+  align-self: stretch;
+  line-height: 1.5;
 }
 
-.plugin-secret-meta {
+.plugin-field-label-tag {
+  margin-left: 8px;
+  vertical-align: middle;
+}
+
+.plugin-secret-clear {
+  align-self: flex-start;
+  height: auto;
+  line-height: 1.5;
+}
+
+.plugin-config-form .plugin-number-control {
+  max-width: 240px;
+}
+
+.plugin-switch-item {
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+  background: var(--el-fill-color-lighter);
+}
+
+.plugin-switch-item .el-form-item__content {
+  line-height: 1.5;
+}
+
+.plugin-switch-row {
   display: flex;
   align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+}
+
+.plugin-switch-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.plugin-switch-title {
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.plugin-switch-row > .el-switch {
+  flex: none;
 }
 
 .plugin-host-note {
   display: block;
-  margin-top: 12px;
+  margin-top: 4px;
+  line-height: 1.5;
 }
 
 .plugin-test-table {

@@ -475,8 +475,14 @@ loadPlugins()
             </el-space>
           </el-descriptions-item>
         </el-descriptions>
-        <el-form ref="configFormRef" :model="configForm" :rules="configRules" label-position="top" status-icon>
-          <el-form-item v-for="field in configFields" :key="field.key" :label="field.label" :prop="field.key">
+        <el-form ref="configFormRef" :model="configForm" :rules="configRules" label-position="top" status-icon class="plugin-config-form">
+          <el-form-item v-for="field in configFields" :key="field.key" :prop="field.key">
+            <template #label>
+              <span>{{ field.label }}</span>
+              <el-tag v-if="field.secret" :type="configPlugin.secret_configured[field.key] ? 'success' : 'info'" size="small" effect="plain" class="plugin-field-label-tag">
+                {{ configPlugin.secret_configured[field.key] ? '已配置' : '未配置' }}
+              </el-tag>
+            </template>
             <div class="plugin-field">
               <PluginFieldControl
                 v-model="configForm[field.key]"
@@ -485,18 +491,16 @@ loadPlugins()
                 :placeholder="field.secret ? secretPlaceholder(configPlugin, field.key, field.label) : undefined"
               />
               <el-text v-if="field.description" type="info" size="small">{{ field.description }}</el-text>
-              <div v-if="field.secret" class="plugin-secret-meta">
-                <el-tag :type="configPlugin.secret_configured[field.key] ? 'success' : 'info'" size="small" effect="plain">
-                  {{ configPlugin.secret_configured[field.key] ? '已配置' : '未配置' }}
-                </el-tag>
-                <el-checkbox v-if="configPlugin.secret_configured[field.key] && !field.required" v-model="clearSecrets[field.key]">清除已保存值</el-checkbox>
-              </div>
+              <el-checkbox v-if="field.secret && configPlugin.secret_configured[field.key] && !field.required" v-model="clearSecrets[field.key]" class="plugin-secret-clear">清除已保存值</el-checkbox>
             </div>
           </el-form-item>
-          <el-form-item label="成员可用">
-            <div class="plugin-field">
-              <el-switch v-model="configForm.member_usable" active-text="允许普通成员使用" inactive-text="仅管理员使用" />
-              <el-text type="info" size="small">关闭后，普通成员在创建短链时不会看到该插件目标</el-text>
+          <el-form-item class="plugin-switch-item">
+            <div class="plugin-switch-row">
+              <div class="plugin-switch-copy">
+                <span class="plugin-switch-title">成员可用</span>
+                <el-text type="info" size="small">开启后普通成员可在创建短链时使用该插件目标；关闭后仅管理员可用</el-text>
+              </div>
+              <el-switch v-model="configForm.member_usable" aria-label="成员可用" />
             </div>
           </el-form-item>
         </el-form>
