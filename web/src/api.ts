@@ -63,6 +63,32 @@ export interface Session {
   current: boolean
 }
 
+export interface AccessLog {
+  id: number
+  link_id: number
+  code: string
+  status: number
+  target_url?: string
+  ip?: string
+  country_code?: string
+  user_agent?: string
+  referer?: string
+  user_id?: number
+  created_at: string
+}
+
+export interface AuditLog {
+  id: number
+  user_id?: number
+  username?: string
+  action: string
+  resource_type: string
+  resource_id?: string
+  detail_json?: string
+  ip?: string
+  created_at: string
+}
+
 export interface CacheEntryStatus {
   key: string
   expires_at: string

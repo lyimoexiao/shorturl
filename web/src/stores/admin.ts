@@ -1,14 +1,14 @@
 import { reactive, ref } from 'vue'
 import { defineStore } from 'pinia'
-import { api, type APIKey, type Link, type User } from '../api'
+import { api, type AccessLog, type APIKey, type AuditLog, type Link, type User } from '../api'
 
 export const useAdminStore = defineStore('admin', () => {
   const loading = ref(false)
   const links = ref<Link[]>([])
   const users = ref<User[]>([])
   const apiKeys = ref<APIKey[]>([])
-  const accessLogs = ref<Record<string, unknown>[]>([])
-  const auditLogs = ref<Record<string, unknown>[]>([])
+  const accessLogs = ref<AccessLog[]>([])
+  const auditLogs = ref<AuditLog[]>([])
   const stats = reactive({ total_visits: 0, unique_visitors: 0, top_links: [] as { code: string; count: number }[] })
   const settings = reactive({ access_retention_days: 90, audit_retention_days: 365, session_ttl_hours: 24 })
 
@@ -40,12 +40,12 @@ export const useAdminStore = defineStore('admin', () => {
   }
 
   async function loadAccessLogs() {
-    const response = await api.get<Record<string, unknown>[]>('/access-logs')
+    const response = await api.get<AccessLog[]>('/access-logs')
     accessLogs.value = response.data
   }
 
   async function loadAuditLogs() {
-    const response = await api.get<Record<string, unknown>[]>('/audit-logs')
+    const response = await api.get<AuditLog[]>('/audit-logs')
     auditLogs.value = response.data
   }
 
