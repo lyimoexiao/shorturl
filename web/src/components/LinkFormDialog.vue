@@ -194,7 +194,7 @@ async function save() {
 </script>
 
 <template>
-  <el-dialog :model-value="modelValue" :title="link ? '编辑短链' : '新建短链'" width="760px" destroy-on-close @update:model-value="emit('update:modelValue', $event)">
+  <el-drawer :model-value="modelValue" :title="link ? '编辑短链' : '新建短链'" direction="rtl" size="760px" :close-on-click-modal="false" destroy-on-close @update:model-value="emit('update:modelValue', $event)">
     <el-form ref="formRef" :model="form" :rules="rules" label-position="top">
       <el-form-item label="路由模式" prop="routing_mode">
         <div style="width: 100%">
@@ -262,6 +262,11 @@ async function save() {
       <RuleEditor v-model="form.rules" />
       <el-checkbox v-model="form.active">启用短链</el-checkbox>
     </el-form>
-    <template #footer><el-button @click="close">取消</el-button><el-button type="primary" :loading="saving" @click="save">保存</el-button></template>
-  </el-dialog>
+    <template #footer>
+      <div style="display: flex; justify-content: flex-end; gap: 12px">
+        <el-button @click="close">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="save">保存</el-button>
+      </div>
+    </template>
+  </el-drawer>
 </template>
