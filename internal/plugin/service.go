@@ -14,11 +14,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lyimoexiao/shorturl/internal/cache"
+	"github.com/lyimoexiao/shorturl/internal/model"
+	"github.com/lyimoexiao/shorturl/internal/store"
 	"golang.org/x/sync/singleflight"
 	"gorm.io/gorm"
-	"shorturl/internal/cache"
-	"shorturl/internal/model"
-	"shorturl/internal/store"
 )
 
 type Service struct {

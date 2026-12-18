@@ -10,11 +10,11 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"shorturl/internal/geo"
-	"shorturl/internal/linkutil"
-	"shorturl/internal/model"
-	"shorturl/internal/plugin"
-	"shorturl/internal/settings"
+	"github.com/lyimoexiao/shorturl/internal/geo"
+	"github.com/lyimoexiao/shorturl/internal/linkutil"
+	"github.com/lyimoexiao/shorturl/internal/model"
+	"github.com/lyimoexiao/shorturl/internal/plugin"
+	"github.com/lyimoexiao/shorturl/internal/settings"
 )
 
 type linkRequest struct {

@@ -98,8 +98,21 @@ body {
   margin-bottom: 0;
 }
 
+.login-actions .el-form-item__content {
+  flex-direction: column;
+  align-items: stretch;
+}
+
 .login-submit {
   width: 100%;
+}
+
+.login-divider {
+  margin: 20px 0;
+}
+
+.login-divider .el-divider__text {
+  background-color: var(--el-card-bg-color);
 }
 
 .admin-layout {

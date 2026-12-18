@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"shorturl/internal/geo"
-	"shorturl/internal/model"
+	"github.com/lyimoexiao/shorturl/internal/geo"
+	"github.com/lyimoexiao/shorturl/internal/model"
 )
 
 func TestAccessLogsFilters(t *testing.T) {

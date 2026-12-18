@@ -10,7 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"shorturl/internal/model"
+	"github.com/lyimoexiao/shorturl/internal/model"
 )
 
 const (

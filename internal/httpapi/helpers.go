@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"shorturl/internal/linkutil"
-	"shorturl/internal/model"
-	"shorturl/internal/settings"
+	"github.com/lyimoexiao/shorturl/internal/linkutil"
+	"github.com/lyimoexiao/shorturl/internal/model"
+	"github.com/lyimoexiao/shorturl/internal/settings"
 )
 
 var codePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{2,64}$`)

@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 ARG NODE_IMAGE=node:22-alpine
-ARG GO_IMAGE=golang:1.23-alpine
+ARG GO_IMAGE=golang:1.26-alpine
 ARG RUNTIME_IMAGE=alpine:3.21
 
 FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS geo-builder

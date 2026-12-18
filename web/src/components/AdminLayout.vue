@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Coin, Connection, DataAnalysis, Grid, Key, Link, List, Monitor, Moon, Setting, Sunny, SwitchButton, User } from '@element-plus/icons-vue'
+import { Coin, Connection, DataAnalysis, Grid, Key, Link, List, Lock, Monitor, Moon, Setting, Sunny, SwitchButton, User } from '@element-plus/icons-vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import { api, type PluginPage } from '../api'
 import { useAdminStore } from '../stores/admin'
 import { useSessionStore } from '../stores/session'
 import { useThemeStore } from '../stores/theme'
 
-type MenuKey = 'overview' | 'links' | 'users' | 'plugins' | 'keys' | 'access' | 'sessions' | 'audit' | 'cache' | 'settings'
+type MenuKey = 'overview' | 'links' | 'users' | 'plugins' | 'keys' | 'access' | 'sessions' | 'passkeys' | 'audit' | 'cache' | 'settings'
 
 const session = useSessionStore()
 const admin = useAdminStore()
@@ -34,6 +34,7 @@ const menuTitles: Record<MenuKey, string> = {
   keys: 'API Key',
   access: '访问记录',
   sessions: '登录会话',
+  passkeys: 'Passkey',
   audit: '操作审计',
   cache: '缓存管理',
   settings: '系统设置'
@@ -101,6 +102,7 @@ watch(() => route.name, () => {
           <el-menu-item index="keys"><el-icon><Key /></el-icon><span>API Key</span></el-menu-item>
           <el-menu-item index="access"><el-icon><List /></el-icon><span>访问记录</span></el-menu-item>
           <el-menu-item index="sessions"><el-icon><Monitor /></el-icon><span>登录会话</span></el-menu-item>
+          <el-menu-item index="passkeys"><el-icon><Lock /></el-icon><span>Passkey</span></el-menu-item>
           <template v-if="isAdmin">
             <el-menu-item index="users"><el-icon><User /></el-icon><span>用户管理</span></el-menu-item>
             <el-menu-item index="plugins"><el-icon><Connection /></el-icon><span>插件管理</span></el-menu-item>

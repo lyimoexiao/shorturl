@@ -21,6 +21,26 @@ type Session struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+type PasskeyCredential struct {
+	ID             uint       `gorm:"primaryKey" json:"id"`
+	UserID         uint       `gorm:"index;not null" json:"user_id"`
+	Name           string     `gorm:"size:128;not null" json:"name"`
+	CredentialID   string     `gorm:"uniqueIndex;size:512;not null" json:"-"`
+	CredentialJSON string     `gorm:"type:text;not null" json:"-"`
+	SignCount      uint32     `gorm:"not null;default:0" json:"sign_count"`
+	CreatedAt      time.Time  `json:"created_at"`
+	LastUsedAt     *time.Time `json:"last_used_at,omitempty"`
+}
+
+type PasskeyChallenge struct {
+	ID              string    `gorm:"primaryKey;size:64" json:"-"`
+	UserID          *uint     `gorm:"index" json:"-"`
+	Kind            string    `gorm:"size:32;not null" json:"-"`
+	SessionDataJSON string    `gorm:"type:text;not null" json:"-"`
+	ExpiresAt       time.Time `gorm:"index;not null" json:"-"`
+	CreatedAt       time.Time `json:"-"`
+}
+
 type Link struct {
 	ID                   uint       `gorm:"primaryKey" json:"id"`
 	Code                 string     `gorm:"size:64;not null;index:idx_links_code;uniqueIndex:idx_links_domain_code,priority:2" json:"code"`

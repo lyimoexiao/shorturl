@@ -9,13 +9,13 @@ import (
 	"strconv"
 	"time"
 
-	"shorturl/internal/cache"
-	"shorturl/internal/config"
-	"shorturl/internal/geo"
-	"shorturl/internal/httpapi"
-	"shorturl/internal/plugin"
-	"shorturl/internal/settings"
-	"shorturl/internal/store"
+	"github.com/lyimoexiao/shorturl/internal/cache"
+	"github.com/lyimoexiao/shorturl/internal/config"
+	"github.com/lyimoexiao/shorturl/internal/geo"
+	"github.com/lyimoexiao/shorturl/internal/httpapi"
+	"github.com/lyimoexiao/shorturl/internal/plugin"
+	"github.com/lyimoexiao/shorturl/internal/settings"
+	"github.com/lyimoexiao/shorturl/internal/store"
 )
 
 func main() {

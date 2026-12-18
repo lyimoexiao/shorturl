@@ -4,7 +4,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"shorturl/internal/model"
+	"github.com/lyimoexiao/shorturl/internal/model"
 )
 
 func TestPrepareProbeStatusCodes(t *testing.T) {

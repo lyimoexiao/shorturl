@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"time"
 
-	"shorturl/internal/settings"
+	"github.com/lyimoexiao/shorturl/internal/settings"
 )
 
 func (s *Server) reloadRuntimeSettings() {

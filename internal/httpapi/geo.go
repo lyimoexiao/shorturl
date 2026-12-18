@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"shorturl/internal/geo"
+	"github.com/lyimoexiao/shorturl/internal/geo"
 )
 
 type geoLookupResponse struct {

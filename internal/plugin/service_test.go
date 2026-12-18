@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"shorturl/internal/cache"
-	"shorturl/internal/model"
-	"shorturl/internal/store"
+	"github.com/lyimoexiao/shorturl/internal/cache"
+	"github.com/lyimoexiao/shorturl/internal/model"
+	"github.com/lyimoexiao/shorturl/internal/store"
 )
 
 func newTestPluginService(t *testing.T) (*Service, *store.Store, string) {

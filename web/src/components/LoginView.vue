@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { Link, Lock, Moon, Sunny, User } from '@element-plus/icons-vue'
+import { Key, Link, Lock, Moon, Sunny, User } from '@element-plus/icons-vue'
 import { computed, reactive, ref } from 'vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { useRouter } from 'vue-router'
 import { useSessionStore } from '../stores/session'
 import { useThemeStore } from '../stores/theme'
+import { resolvePasskeyError } from '../webauthn'
 
 const session = useSessionStore()
 const theme = useThemeStore()
@@ -26,6 +27,17 @@ async function submit() {
   } catch (error: any) {
     const message = error?.response?.data?.error
     ElMessage.error(message === 'invalid credentials' ? '用户名或密码错误' : message || '登录失败，请稍后重试')
+  }
+}
+
+async function passkeyLogin() {
+  if (session.loading || session.passkeyLoading) return
+  try {
+    await session.loginWithPasskey()
+    await router.push({ name: 'overview' })
+    ElMessage.success('Passkey 登录成功')
+  } catch (error) {
+    ElMessage.error(resolvePasskeyError(error, 'Passkey 登录失败，请重试'))
   }
 }
 </script>
@@ -60,7 +72,11 @@ async function submit() {
           <el-input v-model="form.password" :prefix-icon="Lock" type="password" show-password placeholder="请输入密码" autocomplete="current-password" />
         </el-form-item>
         <el-form-item class="login-actions">
-          <el-button type="primary" native-type="submit" :loading="session.loading" class="login-submit">登录</el-button>
+          <el-button type="primary" native-type="submit" :loading="session.loading" :disabled="session.passkeyLoading" class="login-submit">登录</el-button>
+        </el-form-item>
+        <el-divider class="login-divider">或</el-divider>
+        <el-form-item class="login-actions">
+          <el-button :icon="Key" :loading="session.passkeyLoading" :disabled="session.loading" class="login-submit" @click="passkeyLogin">使用 Passkey 登录</el-button>
         </el-form-item>
       </el-form>
     </el-card>

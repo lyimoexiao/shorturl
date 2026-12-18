@@ -7,8 +7,8 @@ import (
 	"errors"
 	"strings"
 
-	"shorturl/internal/linkutil"
-	"shorturl/internal/model"
+	"github.com/lyimoexiao/shorturl/internal/linkutil"
+	"github.com/lyimoexiao/shorturl/internal/model"
 )
 
 const (

@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"shorturl/internal/model"
-	"shorturl/internal/settings"
+	"github.com/lyimoexiao/shorturl/internal/model"
+	"github.com/lyimoexiao/shorturl/internal/settings"
 )
 
 func TestMigrateCreatesAccessLogPaginationIndex(t *testing.T) {

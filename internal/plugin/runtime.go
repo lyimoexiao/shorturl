@@ -9,7 +9,7 @@ import (
 	"time"
 
 	extism "github.com/extism/go-sdk"
-	"shorturl/internal/model"
+	"github.com/lyimoexiao/shorturl/internal/model"
 )
 
 type runtimeSpec struct {

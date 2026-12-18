@@ -14,7 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"shorturl/internal/model"
+	"github.com/lyimoexiao/shorturl/internal/model"
 )
 
 type TargetURLResolver func(ctx context.Context, target model.RedirectTarget) (string, error)

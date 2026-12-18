@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lyimoexiao/shorturl/internal/model"
+	"github.com/lyimoexiao/shorturl/internal/store"
 	"golang.org/x/crypto/bcrypt"
-	"shorturl/internal/model"
-	"shorturl/internal/store"
 )
 
 type loginRequest struct {
@@ -27,6 +27,15 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := s.createSession(w, r, user); err != nil {
+		writeError(w, http.StatusInternalServerError, "could not create session")
+		return
+	}
+	s.audit(&user.ID, "login", "session", "", s.clientIP(r), nil)
+	writeJSON(w, http.StatusOK, user)
+}
+
+func (s *Server) createSession(w http.ResponseWriter, r *http.Request, user model.User) error {
 	token := randomToken(32)
 	ttl := s.sessionTTL()
 	expiresAt := time.Now().Add(ttl)
@@ -38,12 +47,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt: expiresAt,
 	}
 	if err := s.store.DB.Create(&session).Error; err != nil {
-		writeError(w, http.StatusInternalServerError, "could not create session")
-		return
+		return err
 	}
 	setSessionCookie(w, r, token, expiresAt, ttl)
-	s.audit(&user.ID, "login", "session", "", s.clientIP(r), nil)
-	writeJSON(w, http.StatusOK, user)
+	return nil
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {

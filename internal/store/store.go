@@ -9,11 +9,11 @@ import (
 	"time"
 
 	"github.com/glebarez/sqlite"
+	"github.com/lyimoexiao/shorturl/internal/model"
+	"github.com/lyimoexiao/shorturl/internal/settings"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
-	"shorturl/internal/model"
-	"shorturl/internal/settings"
 )
 
 type Store struct {
@@ -37,7 +37,7 @@ func (s *Store) Migrate() error {
 }
 
 func (s *Store) MigrateWithDefaults(overrides map[string]string) error {
-	if err := s.DB.AutoMigrate(&model.User{}, &model.Session{}, &model.Link{}, &model.APIKey{}, &model.AuditLog{}, &model.AccessLog{}, &model.Setting{}, &model.Plugin{}, &model.PluginSecret{}); err != nil {
+	if err := s.DB.AutoMigrate(&model.User{}, &model.Session{}, &model.PasskeyCredential{}, &model.PasskeyChallenge{}, &model.Link{}, &model.APIKey{}, &model.AuditLog{}, &model.AccessLog{}, &model.Setting{}, &model.Plugin{}, &model.PluginSecret{}); err != nil {
 		return err
 	}
 	if err := s.normalizeLinkIndexes(); err != nil {
@@ -129,7 +129,10 @@ func (s *Store) Cleanup(ctx context.Context) error {
 	if err := s.DB.WithContext(ctx).Where("created_at < ?", auditBefore).Delete(&model.AuditLog{}).Error; err != nil {
 		return err
 	}
-	return s.DB.WithContext(ctx).Where("expires_at < ?", time.Now()).Delete(&model.Session{}).Error
+	if err := s.DB.WithContext(ctx).Where("expires_at < ?", time.Now()).Delete(&model.Session{}).Error; err != nil {
+		return err
+	}
+	return s.DB.WithContext(ctx).Where("expires_at < ?", time.Now()).Delete(&model.PasskeyChallenge{}).Error
 }
 
 func (s *Store) ClearAccessLogs(ctx context.Context) (int64, error) {

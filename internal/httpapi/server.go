@@ -8,14 +8,14 @@ import (
 	"sync/atomic"
 
 	"github.com/go-chi/chi/v5"
-	"shorturl/internal/balancer"
-	"shorturl/internal/cache"
-	"shorturl/internal/config"
-	"shorturl/internal/geo"
-	"shorturl/internal/model"
-	"shorturl/internal/plugin"
-	"shorturl/internal/settings"
-	"shorturl/internal/store"
+	"github.com/lyimoexiao/shorturl/internal/balancer"
+	"github.com/lyimoexiao/shorturl/internal/cache"
+	"github.com/lyimoexiao/shorturl/internal/config"
+	"github.com/lyimoexiao/shorturl/internal/geo"
+	"github.com/lyimoexiao/shorturl/internal/model"
+	"github.com/lyimoexiao/shorturl/internal/plugin"
+	"github.com/lyimoexiao/shorturl/internal/settings"
+	"github.com/lyimoexiao/shorturl/internal/store"
 )
 
 type Server struct {
@@ -71,8 +71,14 @@ func (s *Server) Routes() http.Handler {
 	r.With(s.requireAuth).HandleFunc("/__shorturl/admin/plugins/{id}/*", s.pluginAdminHTTP)
 	r.Route("/api", func(api chi.Router) {
 		api.Post("/auth/login", s.login)
+		api.Post("/auth/passkey/login/options", s.passkeyLoginOptions)
+		api.Post("/auth/passkey/login/verify", s.passkeyLoginVerify)
 		api.With(s.requireAuth).Post("/auth/logout", s.logout)
 		api.With(s.requireAuth).Get("/auth/me", s.me)
+		api.With(s.requireAuth).Get("/auth/passkeys", s.listPasskeys)
+		api.With(s.requireAuth).Post("/auth/passkeys/register/options", s.passkeyRegisterOptions)
+		api.With(s.requireAuth).Post("/auth/passkeys/register/verify", s.passkeyRegisterVerify)
+		api.With(s.requireAuth).Delete("/auth/passkeys/{id}", s.deletePasskey)
 		api.With(s.requireAuth).Get("/links", s.listLinks)
 		api.With(s.requireAuth).Post("/links", s.createLink)
 		api.With(s.requireAuth).Put("/links/{id}", s.updateLink)

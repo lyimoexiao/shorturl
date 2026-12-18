@@ -15,6 +15,7 @@ export const router = createRouter({
         { path: 'keys', name: 'keys', component: () => import('../components/ApiKeysView.vue') },
         { path: 'access', name: 'access', component: () => import('../components/LogsView.vue'), props: { kind: 'access' } },
         { path: 'sessions', name: 'sessions', component: () => import('../components/SessionsView.vue') },
+        { path: 'passkeys', name: 'passkeys', component: () => import('../components/PasskeysView.vue') },
         { path: 'users', name: 'users', component: () => import('../components/UsersView.vue'), meta: { admin: true } },
         { path: 'plugins', name: 'plugins', component: () => import('../components/PluginsView.vue'), meta: { admin: true } },
         { path: 'audit', name: 'audit', component: () => import('../components/LogsView.vue'), props: { kind: 'audit' }, meta: { admin: true } },

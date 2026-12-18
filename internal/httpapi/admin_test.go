@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lyimoexiao/shorturl/internal/cache"
+	"github.com/lyimoexiao/shorturl/internal/config"
+	"github.com/lyimoexiao/shorturl/internal/model"
+	"github.com/lyimoexiao/shorturl/internal/store"
 	"gorm.io/gorm"
-	"shorturl/internal/cache"
-	"shorturl/internal/config"
-	"shorturl/internal/model"
-	"shorturl/internal/store"
 )
 
 type paginatedLogResponse[T any] struct {

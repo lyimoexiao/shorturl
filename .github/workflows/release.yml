@@ -68,7 +68,19 @@ jobs:
             cp README.md LICENSE "${outdir}/"
             tar -C dist -czf "dist/${name}.tar.gz" "${name}"
           done
-          (cd dist && sha256sum shorturl_*.tar.gz > checksums.txt)
+          for target in windows/amd64 windows/arm64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            name="shorturl_${version}_${os}_${arch}"
+            outdir="dist/${name}"
+            mkdir -p "${outdir}/web"
+            CGO_ENABLED=0 GOOS="${os}" GOARCH="${arch}" \
+              go build -trimpath -ldflags="-s -w" -o "${outdir}/shorturl.exe" ./cmd/server
+            cp -R web/dist "${outdir}/web/dist"
+            cp README.md LICENSE "${outdir}/"
+            (cd dist && zip -q -r "${name}.zip" "${name}")
+          done
+          (cd dist && sha256sum shorturl_*.tar.gz shorturl_*.zip > checksums.txt)
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -76,6 +88,7 @@ jobs:
           generate_release_notes: true
           files: |
             dist/shorturl_*.tar.gz
+            dist/shorturl_*.zip
             dist/checksums.txt
 
   docker:

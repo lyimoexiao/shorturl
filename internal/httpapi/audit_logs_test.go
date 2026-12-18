@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"shorturl/internal/model"
+	"github.com/lyimoexiao/shorturl/internal/model"
 )
 
 type auditLogFilterTestItem struct {

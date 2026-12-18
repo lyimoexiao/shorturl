@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
-	"shorturl/internal/plugin"
+	"github.com/lyimoexiao/shorturl/internal/plugin"
 )
 
 const maxPluginUploadBytes = (32 << 20) + (1 << 20)

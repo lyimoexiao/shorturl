@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"shorturl/internal/model"
-	"shorturl/internal/settings"
-	"shorturl/internal/store"
+	"github.com/lyimoexiao/shorturl/internal/model"
+	"github.com/lyimoexiao/shorturl/internal/settings"
+	"github.com/lyimoexiao/shorturl/internal/store"
 )
 
 func TestSettingsHandlersValidateAndPersist(t *testing.T) {

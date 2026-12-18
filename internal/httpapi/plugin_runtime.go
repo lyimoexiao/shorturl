@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"shorturl/internal/linkutil"
-	"shorturl/internal/plugin"
+	"github.com/lyimoexiao/shorturl/internal/linkutil"
+	"github.com/lyimoexiao/shorturl/internal/plugin"
 )
 
 const (

@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/lyimoexiao/shorturl/internal/geo"
 	"github.com/maxmind/mmdbwriter"
 	"github.com/maxmind/mmdbwriter/mmdbtype"
-	"shorturl/internal/geo"
 )
 
 func writeMergeFixture(t *testing.T, databaseType string, records map[string]mmdbtype.Map) string {

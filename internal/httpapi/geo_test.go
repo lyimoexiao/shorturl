@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lyimoexiao/shorturl/internal/geo"
 	"github.com/maxmind/mmdbwriter"
 	"github.com/maxmind/mmdbwriter/mmdbtype"
-	"shorturl/internal/geo"
 )
 
 func writeGeoLookupFixture(t *testing.T) string {

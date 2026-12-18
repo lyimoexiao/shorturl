@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"shorturl/internal/linkutil"
-	"shorturl/internal/model"
-	"shorturl/internal/plugin"
+	"github.com/lyimoexiao/shorturl/internal/linkutil"
+	"github.com/lyimoexiao/shorturl/internal/model"
+	"github.com/lyimoexiao/shorturl/internal/plugin"
 )
 
 const (

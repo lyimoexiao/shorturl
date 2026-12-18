@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"shorturl/internal/linkutil"
+	"github.com/lyimoexiao/shorturl/internal/linkutil"
 )
 
 type httpHandlePayload struct {

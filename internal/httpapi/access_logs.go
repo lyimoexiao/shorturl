@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lyimoexiao/shorturl/internal/model"
 	"gorm.io/gorm"
-	"shorturl/internal/model"
 )
 
 const (

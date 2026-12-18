@@ -7,11 +7,11 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/lyimoexiao/shorturl/internal/linkutil"
+	"github.com/lyimoexiao/shorturl/internal/model"
+	"github.com/lyimoexiao/shorturl/internal/store"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
-	"shorturl/internal/linkutil"
-	"shorturl/internal/model"
-	"shorturl/internal/store"
 )
 
 type userRequest struct {
@@ -197,6 +197,12 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if err := tx.Where("user_id = ?", user.ID).Delete(&model.Session{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("user_id = ?", user.ID).Delete(&model.PasskeyCredential{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("user_id = ?", user.ID).Delete(&model.PasskeyChallenge{}).Error; err != nil {
 			return err
 		}
 		return tx.Delete(&user).Error
