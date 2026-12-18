@@ -318,7 +318,7 @@
   - 其他 `vendor`
 - 不要把构建产物 `web/dist` 或依赖目录提交到 Git。
 - 主仓库 Go 模块基线为 Go 1.26（模块 `github.com/lyimoexiao/shorturl`）；官方插件模块使用 Go 1.24 以支持 `//go:wasmexport`，构建插件时需要 Go 1.24 或更高版本。插件仓库的 `plugin.wasm`、`dist/` 和 `*.zip` 不提交 Git。
-- Docker 镜像构建使用 `Dockerfile` 多阶段合并 GeoLite2-City、GeoCN 与 GeoLite2-ASN 数据并输出单库；CI 与发布分别由 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 负责。发布 tag 使用 `v*`（当前版本 `v0.0.2`），推送 GHCR 镜像与 GitHub Release 压缩包（Linux/macOS tar.gz 与 Windows zip）；合并后的 GeoIP 数据只进入 Docker 镜像。
+- Docker 镜像构建使用 `Dockerfile` 多阶段合并 GeoLite2-City、GeoCN 与 GeoLite2-ASN 数据并输出单库；CI 与发布分别由 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 负责。发布 tag 使用 `v*`（当前版本 `v0.0.3`），推送 GHCR 镜像与 GitHub Release 压缩包（Linux/macOS tar.gz 与 Windows zip）；合并后的 GeoIP 数据只进入 Docker 镜像。
 - 官方插件仓库同样配置 `.github/workflows/ci.yml` 与 `release.yml`：CI 分插件矩阵执行格式检查、`go vet`、单测、WASM 构建与打包，tag 发布时把全部插件 ZIP 与校验和上传到 Release。
 
 ## 6. Git、许可证与推送

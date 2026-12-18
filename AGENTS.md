@@ -20,7 +20,7 @@
 - 许可证：MIT，见 `LICENSE`。
 - 远端：`origin`，分支：`main`。
 - 默认 Docker 镜像在构建期合并 GeoLite2-City（P3TERX `2026.12.16`）、GeoCN（`v26.4.19`）与 GeoLite2-ASN（P3TERX `2026.12.16`），中国大陆优先使用 GeoCN 并可精确到区县，同时提供 ASN、网络组织与 GeoCN 运营商；合并库只打包进 Docker 镜像，不提交 Git 或 Release 压缩包。
-- CI 位于 `.github/workflows/ci.yml`，推送 `v*` tag 触发 `.github/workflows/release.yml`，发布 GitHub Release（Linux/macOS `.tar.gz` 与 Windows `.zip`）并推送 `ghcr.io/lyimoexiao/shorturl` 多架构镜像。当前主仓库版本：`v0.0.2`。
+- CI 位于 `.github/workflows/ci.yml`，推送 `v*` tag 触发 `.github/workflows/release.yml`，发布 GitHub Release（Linux/macOS `.tar.gz` 与 Windows `.zip`）并推送 `ghcr.io/lyimoexiao/shorturl` 多架构镜像。当前主仓库版本：`v0.0.3`。
 - 官方插件仓库（已实现）：`https://github.com/lyimoexiao/shorturl-plugins`；包含 `official.openlist`、`official.custom-pages`、`official.challenge`、`official.interstitial`、`official.public-links`、`official.multidomain` 六个官方插件。插件模块使用 Go 1.24 构建 WASM（`//go:wasmexport`）；插件仓库 CI 对六个插件执行格式、vet、单测、WASM 构建与打包，推送 `v*` tag 时将全部插件 ZIP 发布到 GitHub Release。
 
 ## 不可擅自改变的产品决策

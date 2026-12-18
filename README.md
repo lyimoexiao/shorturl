@@ -84,7 +84,7 @@ docker run -d --name shorturl -p 8080:8080 \
 
 推送到 `main` 或提交 Pull Request 时，主仓库 CI 执行 Go 格式检查、`go vet`、`go test -race`、前端 lint / build 以及 Docker 构建和冒烟测试。
 
-推送 `v*` tag 会发布 Linux、macOS 与 Windows（`amd64`、`arm64`）压缩包及 `checksums.txt`，并推送多架构镜像到 `ghcr.io/lyimoexiao/shorturl`（标签包含 `v<version>`、`<version>`、`<major>.<minor>` 和 `latest`）。当前版本：`v0.0.2`。
+推送 `v*` tag 会发布 Linux、macOS 与 Windows（`amd64`、`arm64`）压缩包及 `checksums.txt`，并推送多架构镜像到 `ghcr.io/lyimoexiao/shorturl`（标签包含 `v<version>`、`<version>`、`<major>.<minor>` 和 `latest`）。当前版本：`v0.0.3`。
 
 ## 文档
 

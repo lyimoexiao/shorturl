@@ -780,7 +780,7 @@ DATA_DIR=$(mktemp -d) go run ./cmd/server
 - 运行时默认环境：`DATA_DIR=/app/data`、`GEOIP_DB=/app/geo/shorturl-geo.mmdb`、`LISTEN_ADDR=:8080`。镜像提供 `/health` 健康检查；持久化 SQLite、插件与密钥请挂载 `/app/data`。
 - 合并数据只存在 Docker 镜像中，不提交 Git，也不打进 Release 压缩包。更新 GeoIP 数据时可在构建时覆盖 `GEOLITE_CITY_URL` / `GEOLITE_CITY_SHA256`、`GEOLITE_ASN_URL` / `GEOLITE_ASN_SHA256`、`GEOCN_URL` / `GEOCN_SHA256`、`GEOCN_DIVISIONS_URL` / `GEOCN_DIVISIONS_SHA256` 构建参数。
 - [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 在推送 `main` 和 Pull Request 时运行：Go 格式检查、`go vet ./...`、`go test -race ./...`；前端 `pnpm install --frozen-lockfile`、`pnpm run lint`、`pnpm run build`；Docker 构建（单平台无推送）并启动容器验证 `/health`、`/admin/` 与 `ShortURL-GeoIP` 合并库加载日志。
-- [`.github/workflows/release.yml`](../.github/workflows/release.yml) 由 `v*` tag 触发：为 `linux/amd64`、`linux/arm64`、`darwin/amd64`、`darwin/arm64` 生成 `shorturl_<version>_<os>_<arch>.tar.gz`，为 `windows/amd64`、`windows/arm64` 生成包含 `shorturl.exe` 的 `shorturl_<version>_windows_<arch>.zip`，统一写入 `checksums.txt` 并发布 GitHub Release；同时构建并推送多架构镜像到 `ghcr.io/<owner>/<repo>`，标签包含 `v<tag>`、`<version>`、`<major>.<minor>` 和 `latest`。当前发布版本为 `v0.0.2`。
+- [`.github/workflows/release.yml`](../.github/workflows/release.yml) 由 `v*` tag 触发：为 `linux/amd64`、`linux/arm64`、`darwin/amd64`、`darwin/arm64` 生成 `shorturl_<version>_<os>_<arch>.tar.gz`，为 `windows/amd64`、`windows/arm64` 生成包含 `shorturl.exe` 的 `shorturl_<version>_windows_<arch>.zip`，统一写入 `checksums.txt` 并发布 GitHub Release；同时构建并推送多架构镜像到 `ghcr.io/<owner>/<repo>`，标签包含 `v<tag>`、`<version>`、`<major>.<minor>` 和 `latest`。当前发布版本为 `v0.0.3`。
 
 ## 11. 修改不同类型功能时的检查点
 
