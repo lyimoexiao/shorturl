@@ -104,11 +104,13 @@ onMounted(async () => {
     <el-container>
       <el-main class="admin-main">
         <el-scrollbar class="admin-main-scroll">
-          <div class="page-container">
-            <div class="page-heading">
-              <h1>{{ menuTitle[activeMenu] }}</h1>
+          <div class="admin-main-content">
+            <div class="page-container">
+              <div class="page-heading">
+                <h1>{{ menuTitle[activeMenu] }}</h1>
+              </div>
+              <RouterView />
             </div>
-            <RouterView />
           </div>
         </el-scrollbar>
       </el-main>

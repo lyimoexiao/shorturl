@@ -138,9 +138,9 @@ body {
   height: 100%;
 }
 
-.admin-main-scroll .el-scrollbar__view {
+.admin-main-content {
   box-sizing: border-box;
-  min-height: 100%;
+  min-height: 100vh;
   padding: 28px 32px;
 }
 
@@ -701,7 +701,7 @@ body {
     margin-left: 200px;
   }
 
-  .admin-main-scroll .el-scrollbar__view {
+  .admin-main-content {
     padding: 20px;
   }
 
