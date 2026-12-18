@@ -133,7 +133,7 @@ function openAuditDetail(log: AuditLog) {
         <template #default="scope">{{ rowNumber(scope.$index) }}</template>
       </el-table-column>
       <template v-if="kind === 'access'">
-        <el-table-column prop="code" label="短码" width="110" fixed />
+        <el-table-column prop="code" label="短码" width="110" />
         <el-table-column prop="status" label="状态" width="80">
           <template #default="scope">
             <el-tag :type="scope.row.status === 302 ? 'success' : 'danger'" size="small">{{ scope.row.status }}</el-tag>
