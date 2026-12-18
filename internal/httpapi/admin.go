@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/crypto/bcrypt"
+	"gorm.io/gorm"
 	"shorturl/internal/model"
 	"shorturl/internal/store"
 )
@@ -32,7 +33,8 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
-	if !isAdmin(currentUser(r)) {
+	current := currentUser(r)
+	if !isAdmin(current) {
 		writeError(w, http.StatusForbidden, "admin role required")
 		return
 	}
@@ -61,12 +63,13 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "username already exists")
 		return
 	}
-	s.audit(&user.ID, "create", "user", input.Username, clientIP(r), nil)
+	s.audit(&current.ID, "create", "user", input.Username, clientIP(r), nil)
 	writeJSON(w, http.StatusCreated, user)
 }
 
 func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
-	if !isAdmin(currentUser(r)) {
+	current := currentUser(r)
+	if !isAdmin(current) {
 		writeError(w, http.StatusForbidden, "admin role required")
 		return
 	}
@@ -84,16 +87,30 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "user not found")
 		return
 	}
+	nextRole := user.Role
 	if input.Role != "" {
 		if input.Role != "admin" && input.Role != "member" {
 			writeError(w, http.StatusBadRequest, "role must be admin or member")
 			return
 		}
-		user.Role = input.Role
+		nextRole = input.Role
 	}
+	nextActive := user.Active
 	if input.Active != nil {
-		user.Active = *input.Active
+		nextActive = *input.Active
 	}
+	if user.Role == "admin" && user.Active && (nextRole != "admin" || !nextActive) {
+		var otherActiveAdmins int64
+		if err := s.store.DB.Model(&model.User{}).Where("role = ? AND active = ? AND id <> ?", "admin", true, user.ID).Count(&otherActiveAdmins).Error; err != nil {
+			writeError(w, http.StatusInternalServerError, "could not check administrator count")
+			return
+		}
+		if otherActiveAdmins == 0 {
+			writeError(w, http.StatusBadRequest, "at least one active administrator is required")
+			return
+		}
+	}
+	passwordChanged := input.Password != ""
 	if input.Password != "" {
 		if len(input.Password) < 8 {
 			writeError(w, http.StatusBadRequest, "password must be at least 8 characters")
@@ -106,12 +123,89 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 		}
 		user.PasswordHash = string(hash)
 	}
+	user.Role = nextRole
+	user.Active = nextActive
 	if err := s.store.DB.Save(&user).Error; err != nil {
 		writeError(w, http.StatusInternalServerError, "could not update user")
 		return
 	}
-	s.audit(&user.ID, "update", "user", strconv.FormatUint(id, 10), clientIP(r), nil)
+	if passwordChanged {
+		query := s.store.DB.Where("user_id = ?", user.ID)
+		if cookie, err := r.Cookie("shorturl_session"); err == nil && current.ID == user.ID {
+			query = query.Where("token_hash <> ?", store.HashToken(cookie.Value))
+		}
+		_ = query.Delete(&model.Session{}).Error
+	}
+	s.audit(&current.ID, "update", "user", strconv.FormatUint(id, 10), clientIP(r), nil)
 	writeJSON(w, http.StatusOK, user)
+}
+
+func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
+	if !isAdmin(currentUser(r)) {
+		writeError(w, http.StatusForbidden, "admin role required")
+		return
+	}
+	id, err := strconv.ParseUint(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid user id")
+		return
+	}
+	current := currentUser(r)
+	if uint(id) == current.ID {
+		writeError(w, http.StatusBadRequest, "you cannot delete your own account")
+		return
+	}
+	var user model.User
+	if err := s.store.DB.First(&user, id).Error; err != nil {
+		writeError(w, http.StatusNotFound, "user not found")
+		return
+	}
+	if user.Role == "admin" && user.Active {
+		var otherActiveAdmins int64
+		if err := s.store.DB.Model(&model.User{}).Where("role = ? AND active = ? AND id <> ?", "admin", true, user.ID).Count(&otherActiveAdmins).Error; err != nil {
+			writeError(w, http.StatusInternalServerError, "could not check administrator count")
+			return
+		}
+		if otherActiveAdmins == 0 {
+			writeError(w, http.StatusBadRequest, "at least one active administrator is required")
+			return
+		}
+	}
+
+	var links []model.Link
+	err = s.store.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("owner_id = ?", user.ID).Find(&links).Error; err != nil {
+			return err
+		}
+		linkIDs := make([]uint, 0, len(links))
+		for _, link := range links {
+			linkIDs = append(linkIDs, link.ID)
+		}
+		if len(linkIDs) > 0 {
+			if err := tx.Where("link_id IN ?", linkIDs).Delete(&model.AccessLog{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("id IN ?", linkIDs).Delete(&model.Link{}).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Where("user_id = ?", user.ID).Delete(&model.APIKey{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("user_id = ?", user.ID).Delete(&model.Session{}).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&user).Error
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not delete user")
+		return
+	}
+	for _, link := range links {
+		s.cache.Delete("link:" + link.Code)
+	}
+	s.audit(&current.ID, "delete", "user", strconv.FormatUint(id, 10), clientIP(r), map[string]any{"username": user.Username})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 type apiKeyRequest struct {
@@ -156,14 +250,15 @@ func (s *Server) createAPIKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) revokeAPIKey(w http.ResponseWriter, r *http.Request) {
+	current := currentUser(r)
 	id, err := strconv.ParseUint(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid api key id")
 		return
 	}
 	query := s.store.DB.Where("id = ?", id)
-	if !isAdmin(currentUser(r)) {
-		query = query.Where("user_id = ?", currentUser(r).ID)
+	if !isAdmin(current) {
+		query = query.Where("user_id = ?", current.ID)
 	}
 	var key model.APIKey
 	if err := query.First(&key).Error; err != nil {
@@ -175,7 +270,7 @@ func (s *Server) revokeAPIKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not revoke api key")
 		return
 	}
-	s.audit(&key.UserID, "revoke", "api_key", strconv.FormatUint(id, 10), clientIP(r), nil)
+	s.audit(&current.ID, "revoke", "api_key", strconv.FormatUint(id, 10), clientIP(r), nil)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 

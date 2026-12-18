@@ -38,6 +38,7 @@ func (s *Server) listLinks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) createLink(w http.ResponseWriter, r *http.Request) {
+	current := currentUser(r)
 	var input linkRequest
 	if !decodeJSON(w, r, &input) {
 		return
@@ -62,7 +63,7 @@ func (s *Server) createLink(w http.ResponseWriter, r *http.Request) {
 	link := model.Link{
 		Code:           code,
 		DestinationURL: input.DestinationURL,
-		OwnerID:        currentUser(r).ID,
+		OwnerID:        current.ID,
 		Active:         active,
 		ExpiresAt:      input.ExpiresAt,
 		RulesJSON:      marshalString(input.Rules),
@@ -72,11 +73,12 @@ func (s *Server) createLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cache.Delete("link:" + link.Code)
-	s.audit(&link.OwnerID, "create", "link", link.Code, clientIP(r), map[string]any{"destination_url": link.DestinationURL})
+	s.audit(&current.ID, "create", "link", link.Code, clientIP(r), map[string]any{"destination_url": link.DestinationURL})
 	writeJSON(w, http.StatusCreated, toLinkResponse(link, s.config.ServerURL))
 }
 
 func (s *Server) updateLink(w http.ResponseWriter, r *http.Request) {
+	current := currentUser(r)
 	id, err := strconv.ParseUint(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid link id")
@@ -124,15 +126,16 @@ func (s *Server) updateLink(w http.ResponseWriter, r *http.Request) {
 	}
 	s.cache.Delete("link:" + oldCode)
 	s.cache.Delete("link:" + link.Code)
-	s.audit(&link.OwnerID, "update", "link", strconv.FormatUint(id, 10), clientIP(r), nil)
+	s.audit(&current.ID, "update", "link", strconv.FormatUint(id, 10), clientIP(r), nil)
 	writeJSON(w, http.StatusOK, toLinkResponse(link, s.config.ServerURL))
 }
 
 func (s *Server) deleteLink(w http.ResponseWriter, r *http.Request) {
+	current := currentUser(r)
 	id := chi.URLParam(r, "id")
 	query := s.store.DB.Where("id = ?", id)
-	if !isAdmin(currentUser(r)) {
-		query = query.Where("owner_id = ?", currentUser(r).ID)
+	if !isAdmin(current) {
+		query = query.Where("owner_id = ?", current.ID)
 	}
 	var link model.Link
 	if err := query.First(&link).Error; err != nil {
@@ -144,7 +147,7 @@ func (s *Server) deleteLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cache.Delete("link:" + link.Code)
-	s.audit(&link.OwnerID, "delete", "link", id, clientIP(r), nil)
+	s.audit(&current.ID, "delete", "link", id, clientIP(r), nil)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 

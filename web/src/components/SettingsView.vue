@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { reactive, ref, watch } from 'vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { api } from '../api'
 import { useAdminStore } from '../stores/admin'
 
 const admin = useAdminStore()
+const saving = ref(false)
 const formRef = ref<FormInstance>()
 const form = reactive({
   access_retention_days: admin.settings.access_retention_days,
@@ -17,15 +18,31 @@ const rules: FormRules = {
   session_ttl_hours: [{ required: true, message: '请输入会话时长', trigger: 'change' }]
 }
 
+watch(
+  () => [admin.settings.access_retention_days, admin.settings.audit_retention_days, admin.settings.session_ttl_hours],
+  ([accessRetention, auditRetention, sessionTTL]) => {
+    form.access_retention_days = accessRetention ?? form.access_retention_days
+    form.audit_retention_days = auditRetention ?? form.audit_retention_days
+    form.session_ttl_hours = sessionTTL ?? form.session_ttl_hours
+  }
+)
+
 async function save() {
   if (!await formRef.value?.validate().catch(() => false)) return
-  await api.put('/settings', {
-    access_retention_days: String(form.access_retention_days),
-    audit_retention_days: String(form.audit_retention_days),
-    session_ttl_hours: String(form.session_ttl_hours)
-  })
-  Object.assign(admin.settings, form)
-  ElMessage.success('设置已保存')
+  saving.value = true
+  try {
+    await api.put('/settings', {
+      access_retention_days: String(form.access_retention_days),
+      audit_retention_days: String(form.audit_retention_days),
+      session_ttl_hours: String(form.session_ttl_hours)
+    })
+    Object.assign(admin.settings, form)
+    ElMessage.success('设置已保存')
+  } catch (error: any) {
+    ElMessage.error(error?.response?.data?.error || '保存设置失败')
+  } finally {
+    saving.value = false
+  }
 }
 </script>
 
@@ -36,7 +53,7 @@ async function save() {
       <el-form-item label="访问记录保留天数" prop="access_retention_days"><el-input-number v-model="form.access_retention_days" :min="1" :max="3650" /></el-form-item>
       <el-form-item label="审计日志保留天数" prop="audit_retention_days"><el-input-number v-model="form.audit_retention_days" :min="1" :max="3650" /></el-form-item>
       <el-form-item label="登录会话时长（小时）" prop="session_ttl_hours"><el-input-number v-model="form.session_ttl_hours" :min="1" :max="720" /></el-form-item>
-      <el-form-item><el-button type="primary" @click="save">保存设置</el-button></el-form-item>
+      <el-form-item><el-button type="primary" :loading="saving" @click="save">保存设置</el-button></el-form-item>
     </el-form>
   </el-card>
 </template>

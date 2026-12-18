@@ -26,10 +26,18 @@ function openEdit(link: Link) {
 }
 
 async function remove(link: Link) {
-  await ElMessageBox.confirm('删除后短链将立即失效，确认删除吗？', '删除短链', { type: 'warning' })
-  await api.delete('/links/' + link.id)
-  await admin.refresh()
-  ElMessage.success('短链已删除')
+  try {
+    await ElMessageBox.confirm('删除后短链将立即失效，确认删除吗？', '删除短链', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await api.delete('/links/' + link.id)
+    await admin.refresh()
+    ElMessage.success('短链已删除')
+  } catch (error: any) {
+    ElMessage.error(error?.response?.data?.error || '删除短链失败')
+  }
 }
 </script>
 

@@ -60,6 +60,7 @@ func (s *Server) Routes() http.Handler {
 		api.With(s.requireAuth).Get("/users", s.listUsers)
 		api.With(s.requireAuth).Post("/users", s.createUser)
 		api.With(s.requireAuth).Put("/users/{id}", s.updateUser)
+		api.With(s.requireAuth).Delete("/users/{id}", s.deleteUser)
 		api.With(s.requireAuth).Get("/api-keys", s.listAPIKeys)
 		api.With(s.requireAuth).Post("/api-keys", s.createAPIKey)
 		api.With(s.requireAuth).Delete("/api-keys/{id}", s.revokeAPIKey)

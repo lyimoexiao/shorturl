@@ -1,30 +1,22 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useSessionStore } from '../stores/session'
-import AdminLayout from '../components/AdminLayout.vue'
-import LoginView from '../components/LoginView.vue'
-import DashboardView from '../components/DashboardView.vue'
-import LinksView from '../components/LinksView.vue'
-import UsersView from '../components/UsersView.vue'
-import ApiKeysView from '../components/ApiKeysView.vue'
-import LogsView from '../components/LogsView.vue'
-import SettingsView from '../components/SettingsView.vue'
 
 export const router = createRouter({
   history: createWebHistory('/admin/'),
   routes: [
-    { path: '/login', name: 'login', component: LoginView },
+    { path: '/login', name: 'login', component: () => import('../components/LoginView.vue') },
     {
       path: '/',
-      component: AdminLayout,
+      component: () => import('../components/AdminLayout.vue'),
       meta: { requiresAuth: true },
       children: [
-        { path: '', name: 'overview', component: DashboardView },
-        { path: 'links', name: 'links', component: LinksView },
-        { path: 'keys', name: 'keys', component: ApiKeysView },
-        { path: 'access', name: 'access', component: LogsView, props: { kind: 'access' } },
-        { path: 'users', name: 'users', component: UsersView, meta: { admin: true } },
-        { path: 'audit', name: 'audit', component: LogsView, props: { kind: 'audit' }, meta: { admin: true } },
-        { path: 'settings', name: 'settings', component: SettingsView, meta: { admin: true } }
+        { path: '', name: 'overview', component: () => import('../components/DashboardView.vue') },
+        { path: 'links', name: 'links', component: () => import('../components/LinksView.vue') },
+        { path: 'keys', name: 'keys', component: () => import('../components/ApiKeysView.vue') },
+        { path: 'access', name: 'access', component: () => import('../components/LogsView.vue'), props: { kind: 'access' } },
+        { path: 'users', name: 'users', component: () => import('../components/UsersView.vue'), meta: { admin: true } },
+        { path: 'audit', name: 'audit', component: () => import('../components/LogsView.vue'), props: { kind: 'audit' }, meta: { admin: true } },
+        { path: 'settings', name: 'settings', component: () => import('../components/SettingsView.vue'), meta: { admin: true } }
       ]
     },
     { path: '/:pathMatch(.*)*', redirect: '/login' }

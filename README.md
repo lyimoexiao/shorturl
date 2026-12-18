@@ -105,12 +105,16 @@ go run ./cmd/server
 ## API
 
 - `POST /api/auth/login`
+- `POST /api/auth/logout`
+- `GET /api/auth/me`
 - `GET /api/links`
 - `POST /api/links`
 - `PUT /api/links/{id}`
 - `DELETE /api/links/{id}`
 - `GET /api/users`
 - `POST /api/users`
+- `PUT /api/users/{id}`
+- `DELETE /api/users/{id}`
 - `GET /api/api-keys`
 - `POST /api/api-keys`
 - `DELETE /api/api-keys/{id}`

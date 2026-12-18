@@ -1,14 +1,20 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref, watch } from 'vue'
-import * as echarts from 'echarts'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { BarChart } from 'echarts/charts'
+import { GridComponent, TooltipComponent } from 'echarts/components'
+import { init, use, type EChartsType } from 'echarts/core'
+import { CanvasRenderer } from 'echarts/renderers'
 import { useAdminStore } from '../stores/admin'
+
+use([BarChart, GridComponent, TooltipComponent, CanvasRenderer])
 
 const admin = useAdminStore()
 const chartElement = ref<HTMLDivElement>()
+let chart: EChartsType | undefined
 
 function renderChart() {
   if (!chartElement.value) return
-  const chart = echarts.init(chartElement.value)
+  chart ??= init(chartElement.value)
   chart.setOption({
     tooltip: { trigger: 'axis' },
     grid: { left: 32, right: 16, top: 16, bottom: 24 },
@@ -20,6 +26,10 @@ function renderChart() {
 
 onMounted(() => nextTick(renderChart))
 watch(() => admin.stats.top_links, () => nextTick(renderChart), { deep: true })
+onBeforeUnmount(() => {
+  chart?.dispose()
+  chart = undefined
+})
 </script>
 
 <template>
