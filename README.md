@@ -111,7 +111,7 @@ go run ./cmd/server
 
 - `single`：单目标模式，使用 `targets` 中的第一个目标
 - `round_robin`：按 `weight` 加权轮询多个目标
-- `failover`：按目标顺序做 HTTP 健康探测，优先使用第一个可用目标，探测间隔由 `probe_interval_seconds` 控制
+- `failover`：按目标顺序做 HTTP 健康探测，优先使用第一个可用目标，探测间隔由 `probe_interval_seconds` 控制，正常状态码由 `probe_status_codes` 配置（留空默认 200-399）
 
 `targets` 示例：
 

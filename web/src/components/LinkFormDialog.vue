@@ -16,9 +16,27 @@ const form = reactive({
   routing_mode: 'single' as RoutingMode,
   targets: [{ url: '', weight: 1 }] as RedirectTarget[],
   probe_interval_seconds: 30,
+  probe_status_codes: [] as Array<number | string>,
   expires_at: '',
   active: true,
   rules: [] as Rule[]
+})
+const defaultStatusCodeOptions = [
+  { value: 200, label: '200 OK' },
+  { value: 201, label: '201 Created' },
+  { value: 202, label: '202 Accepted' },
+  { value: 204, label: '204 No Content' },
+  { value: 301, label: '301 Moved Permanently' },
+  { value: 302, label: '302 Found' },
+  { value: 303, label: '303 See Other' },
+  { value: 307, label: '307 Temporary Redirect' },
+  { value: 308, label: '308 Permanent Redirect' }
+]
+const statusCodeOptions = computed(() => {
+  const extras = form.probe_status_codes
+    .map(code => Number(code))
+    .filter(code => Number.isInteger(code) && code >= 100 && code <= 599 && !defaultStatusCodeOptions.some(option => option.value === code))
+  return [...defaultStatusCodeOptions, ...Array.from(new Set(extras)).map(code => ({ value: code, label: String(code) }))]
 })
 const routingDescriptions: Record<RoutingMode, string> = {
   single: '所有未命中规则的访问跳转到唯一目标地址',
@@ -64,6 +82,7 @@ watch(() => [props.modelValue, props.link], () => {
     routing_mode: props.link?.routing_mode || 'single',
     targets: normalizeTargets(props.link),
     probe_interval_seconds: props.link?.probe_interval_seconds || 30,
+    probe_status_codes: props.link?.probe_status_codes ? [...props.link.probe_status_codes] : [],
     expires_at: props.link?.expires_at ? props.link.expires_at.slice(0, 16) : '',
     active: props.link?.active ?? true,
     rules: (props.link?.rules || []).map(rule => ({ ...rule }))
@@ -135,6 +154,15 @@ async function save() {
       return
     }
   }
+  let probeStatusCodes: number[] = []
+  if (form.routing_mode === 'failover') {
+    const parsedCodes = form.probe_status_codes.map(code => Number(String(code).trim()))
+    if (parsedCodes.some(code => !Number.isInteger(code) || code < 100 || code > 599)) {
+      ElMessage.warning('正常状态码必须是 100-599 的整数')
+      return
+    }
+    probeStatusCodes = Array.from(new Set(parsedCodes)).sort((left, right) => left - right)
+  }
   const payload = {
     code: form.code,
     destination_url: urls[0],
@@ -144,6 +172,7 @@ async function save() {
       weight: form.routing_mode === 'round_robin' ? target.weight || 1 : 1
     })),
     probe_interval_seconds: form.probe_interval_seconds,
+    probe_status_codes: probeStatusCodes,
     expires_at: form.expires_at ? new Date(form.expires_at).toISOString() : null,
     active: form.active,
     rules: form.rules
@@ -209,12 +238,21 @@ async function save() {
             </el-form-item>
           </el-col>
         </el-row>
-        <el-form-item v-if="form.routing_mode === 'failover'" label="主备探测间隔（秒）" prop="probe_interval_seconds">
-          <div style="display: flex; align-items: center; gap: 12px; width: 100%">
-            <el-input-number v-model="form.probe_interval_seconds" :min="1" :max="3600" controls-position="right" style="width: 180px" />
-            <el-text type="info" size="small">探测失败时按顺序切换备用目标</el-text>
-          </div>
-        </el-form-item>
+        <el-row v-if="form.routing_mode === 'failover'" :gutter="16">
+          <el-col :span="10">
+            <el-form-item label="主备探测间隔（秒）" prop="probe_interval_seconds">
+              <el-input-number v-model="form.probe_interval_seconds" :min="1" :max="3600" controls-position="right" style="width: 100%" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="14">
+            <el-form-item label="正常状态码" prop="probe_status_codes">
+              <el-select v-model="form.probe_status_codes" multiple filterable allow-create default-first-option :reserve-keyword="false" :multiple-limit="30" collapse-tags collapse-tags-tooltip placeholder="留空默认 200-399" style="width: 100%">
+                <el-option v-for="option in statusCodeOptions" :key="option.value" :label="option.label" :value="option.value" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <el-text v-if="form.routing_mode === 'failover'" type="info" size="small" style="display: block; margin: -8px 0 14px">探测响应命中配置状态码时视为健康；留空时 200-399 均视为正常</el-text>
       </el-card>
 
       <el-row :gutter="16">

@@ -28,6 +28,7 @@ type Link struct {
 	RoutingMode          string     `gorm:"size:32;not null;default:single" json:"routing_mode"`
 	TargetsJSON          string     `gorm:"type:text" json:"-"`
 	ProbeIntervalSeconds int        `gorm:"not null;default:30" json:"probe_interval_seconds"`
+	ProbeStatusCodesJSON string     `gorm:"type:text" json:"-"`
 	OwnerID              uint       `gorm:"index;not null" json:"owner_id"`
 	Active               bool       `gorm:"not null;default:true" json:"active"`
 	CreatedAt            time.Time  `json:"created_at"`

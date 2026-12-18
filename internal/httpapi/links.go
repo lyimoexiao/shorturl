@@ -18,6 +18,7 @@ type linkRequest struct {
 	RoutingMode          string                 `json:"routing_mode"`
 	Targets              []model.RedirectTarget `json:"targets"`
 	ProbeIntervalSeconds int                    `json:"probe_interval_seconds"`
+	ProbeStatusCodes     []int                  `json:"probe_status_codes"`
 	ExpiresAt            *time.Time             `json:"expires_at,omitempty"`
 	Active               *bool                  `json:"active,omitempty"`
 	Rules                []model.Rule           `json:"rules"`
@@ -51,6 +52,11 @@ func (s *Server) createLink(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, message)
 		return
 	}
+	statusCodes, statusMessage := prepareProbeStatusCodes(input.ProbeStatusCodes)
+	if statusMessage != "" {
+		writeError(w, http.StatusBadRequest, statusMessage)
+		return
+	}
 
 	code := input.Code
 	if code == "" {
@@ -70,6 +76,7 @@ func (s *Server) createLink(w http.ResponseWriter, r *http.Request) {
 		RoutingMode:          routingMode,
 		TargetsJSON:          marshalString(targets),
 		ProbeIntervalSeconds: probeSeconds,
+		ProbeStatusCodesJSON: marshalString(statusCodes),
 		OwnerID:              current.ID,
 		Active:               active,
 		ExpiresAt:            input.ExpiresAt,
@@ -82,9 +89,10 @@ func (s *Server) createLink(w http.ResponseWriter, r *http.Request) {
 	s.cache.Delete("link:" + link.Code)
 	s.resolver.Reset(link.Code)
 	s.audit(&current.ID, "create", "link", link.Code, clientIP(r), map[string]any{
-		"destination_url": link.DestinationURL,
-		"routing_mode":    link.RoutingMode,
-		"target_count":    len(targets),
+		"destination_url":    link.DestinationURL,
+		"routing_mode":       link.RoutingMode,
+		"target_count":       len(targets),
+		"probe_status_codes": statusCodes,
 	})
 	writeJSON(w, http.StatusCreated, toLinkResponse(link, s.config.ServerURL))
 }
@@ -103,6 +111,11 @@ func (s *Server) updateLink(w http.ResponseWriter, r *http.Request) {
 	targets, destinationURL, routingMode, probeSeconds, message := prepareLinkTargets(input)
 	if message != "" {
 		writeError(w, http.StatusBadRequest, message)
+		return
+	}
+	statusCodes, statusMessage := prepareProbeStatusCodes(input.ProbeStatusCodes)
+	if statusMessage != "" {
+		writeError(w, http.StatusBadRequest, statusMessage)
 		return
 	}
 
@@ -133,6 +146,7 @@ func (s *Server) updateLink(w http.ResponseWriter, r *http.Request) {
 	link.RoutingMode = routingMode
 	link.TargetsJSON = marshalString(targets)
 	link.ProbeIntervalSeconds = probeSeconds
+	link.ProbeStatusCodesJSON = marshalString(statusCodes)
 	link.ExpiresAt = input.ExpiresAt
 	link.Active = active
 	link.RulesJSON = marshalString(input.Rules)

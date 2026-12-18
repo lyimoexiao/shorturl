@@ -34,6 +34,7 @@ export interface Link {
   routing_mode: RoutingMode
   targets: RedirectTarget[]
   probe_interval_seconds: number
+  probe_status_codes: number[]
   owner_id: number
   active: boolean
   created_at: string

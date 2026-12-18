@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"sort"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ const (
 	maxProbeSeconds     = 3600
 	maxRedirectTargets  = 20
 	maxTargetWeight     = 1000
+	maxProbeStatusCodes = 30
 )
 
 func prepareLinkTargets(input linkRequest) ([]model.RedirectTarget, string, string, int, string) {
@@ -83,6 +85,26 @@ func prepareLinkTargets(input linkRequest) ([]model.RedirectTarget, string, stri
 	return targets, targets[0].URL, mode, probeSeconds, ""
 }
 
+func prepareProbeStatusCodes(input []int) ([]int, string) {
+	if len(input) > maxProbeStatusCodes {
+		return nil, "too many probe status codes"
+	}
+	codes := make([]int, 0, len(input))
+	seen := make(map[int]struct{}, len(input))
+	for _, code := range input {
+		if code < 100 || code > 599 {
+			return nil, "probe status codes must be between 100 and 599"
+		}
+		if _, exists := seen[code]; exists {
+			continue
+		}
+		seen[code] = struct{}{}
+		codes = append(codes, code)
+	}
+	sort.Ints(codes)
+	return codes, ""
+}
+
 func linkTargets(link model.Link) []model.RedirectTarget {
 	targets := []model.RedirectTarget{}
 	if link.TargetsJSON != "" {
@@ -124,10 +146,26 @@ func linkProbeInterval(link model.Link) int {
 	return link.ProbeIntervalSeconds
 }
 
+func linkProbeStatusCodes(link model.Link) []int {
+	codes := []int{}
+	if link.ProbeStatusCodesJSON != "" {
+		var parsed []int
+		if err := unmarshalJSON(link.ProbeStatusCodesJSON, &parsed); err == nil {
+			for _, code := range parsed {
+				if code >= 100 && code <= 599 {
+					codes = append(codes, code)
+				}
+			}
+		}
+	}
+	sort.Ints(codes)
+	return codes
+}
+
 func (s *Server) baseTarget(link model.Link) string {
 	targets := linkTargets(link)
 	mode := linkRoutingMode(link, len(targets))
-	target := s.resolver.Select(link.Code, targets, mode, time.Duration(linkProbeInterval(link))*time.Second)
+	target := s.resolver.Select(link.Code, targets, mode, time.Duration(linkProbeInterval(link))*time.Second, linkProbeStatusCodes(link))
 	if target == "" {
 		return link.DestinationURL
 	}

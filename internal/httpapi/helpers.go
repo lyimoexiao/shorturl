@@ -25,6 +25,7 @@ type linkResponse struct {
 	RoutingMode          string                 `json:"routing_mode"`
 	Targets              []model.RedirectTarget `json:"targets"`
 	ProbeIntervalSeconds int                    `json:"probe_interval_seconds"`
+	ProbeStatusCodes     []int                  `json:"probe_status_codes"`
 	OwnerID              uint                   `json:"owner_id"`
 	Active               bool                   `json:"active"`
 	CreatedAt            time.Time              `json:"created_at"`
@@ -51,6 +52,7 @@ func toLinkResponse(link model.Link, serverURL string) linkResponse {
 		RoutingMode:          linkRoutingMode(link, len(targets)),
 		Targets:              targets,
 		ProbeIntervalSeconds: linkProbeInterval(link),
+		ProbeStatusCodes:     linkProbeStatusCodes(link),
 		OwnerID:              link.OwnerID,
 		Active:               link.Active,
 		CreatedAt:            link.CreatedAt,
