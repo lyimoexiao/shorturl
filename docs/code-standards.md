@@ -1,0 +1,305 @@
+# ShortURL 项目规范
+
+本规范来自项目需求和历史页面反馈，面向实现与代码评审。Agent 入口与工作流程见 [AGENTS.md](../AGENTS.md)，系统结构见 [开发文档](development.md)。
+
+## 1. 变更原则
+
+| 规则 | 要求 |
+| --- | --- |
+| 只做目标需要的事 | 每个行为变化都要有明确原因；无关重构、额外功能和风格改造不要混入同一提交 |
+| 修复根因 | 不只掩盖表面症状；沿用户输入、校验、持久化、缓存、接口响应到 UI 的完整路径检查 |
+| 处理同类问题 | 同一模式存在多个分支、页面或调用点时一并检查，不只修被截图指出的一处 |
+| 不改变既有产品决策 | 固定侧栏、标题位置、右侧 Drawer、弹窗、主题按钮位置等由用户确认过的设计不得擅自改回 |
+| 不破坏已有数据 | 修改 JSON 字段、路由或模型时兼容历史记录；避免破坏性迁移 |
+| 失败不能伪装成空数据 | 读取或解析失败要明确处理并保留错误语义，不要静默展示为“空”或“成功” |
+| 文档与代码同步 | 行为、接口、状态或约束变化时，同一次提交更新 `README.md` 或 `docs/` |
+| 不顺手修无关问题 | 发现无关 bug 可在最终回复说明，但不要混入本次改动 |
+
+## 2. Go 与后端规范
+
+### 2.1 分包边界
+
+- `cmd/server` 只做依赖装配和启动。
+- `internal/httpapi` 按职责拆文件：认证、短链、目标探测配置、用户、API Key、会话、缓存、统计与设置。
+- `internal/store` 负责数据库连接、迁移、初始化和清理，不依赖 HTTP。
+- `internal/balancer` 只负责选择目标和健康探测；不要在其中读写数据库。
+- `internal/cache` 只负责 TTL 缓存和统计；调用方负责缓存键与失效。
+- `internal/model` 只放数据模型、JSON 标签和 GORM 标签。
+- 新增业务逻辑优先留在已有包内，不随意创建无职责的新包或 `pkg/` 层。
+
+### 2.2 数据访问与 ORM
+
+- 使用 GORM，不绕过 ORM 写大量原生 SQL。
+- 需要多条写入一致时使用 `DB.Transaction`；删除用户必须保持级联清理的原子性。
+- 使用参数化查询，不拼接用户输入到 SQL。
+- 新字段要考虑 SQLite 兼容和 `AutoMigrate`；涉及旧数据兼容时在读取侧提供默认值。
+- 可能反复读取的结构化列表由后端解析 JSON 后输出，前端不自行解析数据库字段。
+
+### 2.3 HTTP 与校验
+
+- 统一通过 `writeJSON` / `writeError` 返回 JSON。
+- 校验顺序：请求体合法 → 参数范围和枚举 → 身份与权限 → 资源存在与所有权 → 写入。
+- 区分 400、401、403、404、409、500，不要把所有错误都变成 500 或 200。
+- 输入长度和范围必须有明确上限；短链目标、权重、探测间隔、状态码等复用 `internal/httpapi/targets.go` 中的常量。
+- 公开跳转 `GET /{code}` 不走后台 API 认证；后台接口使用 `requireAuth` 和管理员检查。
+- 不信任客户端传入的角色、owner、用户 ID 或审计字段。
+
+### 2.4 安全
+
+- 密码使用 bcrypt，不记录明文密码，不在 JSON 中返回 `PasswordHash`。
+- 会话 token 与 API Key 只保存哈希；原始值仅在生成时返回一次。
+- 会话 Cookie 保持 `HttpOnly`、`SameSite=Lax`，TLS 下 `Secure`。
+- 管理员接口必须在服务端检查角色，不能只靠前端隐藏菜单。
+- 成员只能修改自己的短链和 API Key；更新/删除时必须带 `owner_id` 条件。
+- 不能删除自己、不能停用/降级最后一个有效管理员。
+- 日志、文档、测试输出中不要暴露真实密码、Cookie 或 API Key。
+
+### 2.5 审计与副作用
+
+- 所有有业务影响的管理操作都应调用 `s.audit`，记录实际操作者、动作、资源类型、资源 ID、IP 和必要详情。
+- 短链创建、更新、删除后必须同步：
+  - 失效 `link:<code>` 缓存（改短码时旧短码和新短码都要失效）。
+  - 重置 balancer 中对应短码的计数和健康状态。
+- 删除用户后清理其短链对应缓存和 balancer 状态。
+- 设置修改、缓存清除、API Key 撤销/删除、会话强制注销、登录/退出都应留下审计记录。
+
+### 2.6 并发与缓存
+
+- 不在持有互斥锁时执行网络请求、通道阻塞或其他可能长时间等待的调用。
+- balancer 并发探测后统一写入健康状态；缓存和统计更新必须互斥保护。
+- 修改并发逻辑后运行 `go test -race ./...`。
+- 缓存 TTL 和容量行为明确；`Clear` 后统计计数重置符合管理页面预期。
+
+### 2.7 可读性与函数
+
+- 使用 `any`，不要写 `interface{}`。
+- 函数保持单一职责，长处理器拆成校验、解析、持久化、审计等辅助函数。
+- 注释解释“为什么”和业务约束，不复述代码；引用函数名而不是易过期的行号。
+- 错误信息描述可定位的问题，不隐去真实失败原因。
+
+## 3. 前端结构与 Vue 规范
+
+### 3.1 技术约束
+
+- 使用 Vue 3 Composition API + `<script setup lang="ts">`，不使用 Options API。
+- 页面和功能组件放在 `web/src/components`；跨页面状态放 `web/src/stores`；路由放 `web/src/router`；接口类型放 `web/src/api.ts`。
+- 使用 `ref` / `computed` 最小化状态，派生数据用 `computed`，不重复存储。
+- 明确标注 props、emits 和复杂类型；避免 `any`，错误处理优先使用结构化错误类型或已有模式。
+- 保持单文件职责清晰：短链表单、规则编辑器、分页器已经拆分，不要重新合并成大组件。
+- 组件文件顺序保持 `<script setup>` → `<template>` → `<style>`（当前全局样式集中由 `style.css` 管理）。
+
+### 3.2 Element Plus 全局配置
+
+[`web/src/App.vue`](../web/src/App.vue) 必须保留：
+
+```vue
+<ElConfigProvider :locale="zhCn" size="default">
+  <div class="app-root"><RouterView /></div>
+</ElConfigProvider>
+```
+
+- `zhCn` 来自 `element-plus/es/locale/lang/zh-cn`。
+- 所有 Element Plus 组件都在这个上下文中渲染，确保分页、日期选择、消息框等内置文案为中文。
+- 不要移除 `ElConfigProvider`，不要在局部重新覆盖成英文 locale。
+- `web/src/main.ts` 必须同时引入基础样式和暗色变量：
+  - `element-plus/dist/index.css`
+  - `element-plus/theme-chalk/dark/css-vars.css`
+
+### 3.3 严格遵循 Element Plus
+
+- 优先使用 Element Plus 提供的组件、属性、状态色和 CSS 变量，不自造基础控件。
+- 表单使用 `el-form`、`el-form-item`、`el-input`、`el-select`、`el-input-number`、`el-date-picker`、`el-switch`、`el-checkbox`、`el-radio-group`。
+- 操作使用 `el-button`，表格使用 `el-table`，分页使用 `el-pagination`（统一通过 `TablePagination.vue`）。
+- 弹窗使用 `el-dialog`，侧边表单使用 `el-drawer`，确认使用 `ElMessageBox.confirm`，结果提示使用 `ElMessage`。
+- 状态和标签使用 `el-tag`，展示指标使用 `el-statistic`，空数据使用 `el-empty`，详情使用 `el-descriptions`。
+- 不使用原生 `<select>`、`alert()`、`confirm()` 或手写按钮替代 Element Plus 基础控件。
+- 使用 Element Plus 的尺寸、间距、圆角、边框、阴影和状态色变量；不要随意覆盖组件内部结构。
+
+## 4. 页面与交互规范
+
+### 4.1 全局布局
+
+- 使用固定左侧 Sider（`AdminLayout.vue`），不添加顶部 Header。
+- Sider 宽度 232px，1200px 以下缩为 200px；主内容 `margin-left` 与之匹配。
+- 页面主标题只在主内容容器的 `.page-heading` 渲染一次。
+- 卡片头部不重复页面标题，只放说明文本、数量标签、筛选或操作按钮。
+- 侧栏底部固定展示用户信息，主题切换按钮放在用户信息右侧；不要在顶部或其他位置重复放主题入口（登录页除外）。
+- 页面的公共容器使用 `.page-container` / `.page-view`，保持 1400px 最大宽度和统一间距。
+- 布局调整后必须查看亮色和暗色截图，避免文字对比度不足、按钮挤压或卡片错位。
+
+### 4.2 登录页
+
+- 使用 Element Plus `el-card` + `el-form` 表单，不用自绘登录表单或旧式大面积渐变背景。
+- 表单字段使用 `el-form-item` 的 `label`、`prop`、`rules`，按钮使用 `el-button`。
+- 卡片和页面背景使用 `--el-bg-color-page`、`--el-card-bg-color`、`--el-box-shadow-light` 等主题变量。
+- 右上角提供主题切换圆形 `el-button`，与登录后的主题状态保持同步。
+- 登录成功进入总览；失败用 `ElMessage.error` 显示用户可理解的提示。
+
+### 4.3 表单与校验
+
+- 必须使用 `FormInstance`、`FormRules` 和 `formRef.validate()`；表单内控件绑定 `:model` 与 `prop`。
+- 校验规则使用 Element Plus 声明式 `rules`；不要只用按钮点击后的临时判断。
+- 密码至少 8 位；编辑用户时留空表示不修改密码。
+- URL 只允许 `http` / `https`；多目标模式至少需要 2 个目标，URL 不重复。
+- 规则配置必须使用可视化编辑器（`RuleEditor.vue`），禁止用户直接编辑 JSON。
+- 动态目标列表使用 `el-row` / `el-col`、`el-space` 和图标按钮，保持标签对齐。
+- 数字输入使用 `el-input-number`，不要用自由文本让用户输入非法权重或间隔。
+- 表单校验错误通过 `el-form-item` 呈现；业务级冲突可用 `ElMessage.warning`。
+
+### 4.4 弹窗、抽屉与反馈
+
+- 新增短链、编辑短链：`el-drawer` 从右侧打开（`direction="rtl"`），不得改回居中弹窗。
+- 新增用户、编辑用户、新增 API Key：按钮触发 `el-dialog`，不要在页面内展开常驻表单。
+- 查看操作审计详情：操作列“查看详情”按钮打开 `el-dialog`。
+- 删除短链、删除用户、撤销/删除 API Key、清除缓存、强制注销会话：使用 `ElMessageBox.confirm`。
+- 操作成功/失败使用 `ElMessage`；不要用浏览器原生提示框。
+- 谨慎使用 `ElAlert`：
+  - 仅用于必须引起注意或只出现一次的风险信息，例如新建 API Key 后“只显示一次”的密钥。
+  - 普通说明用 `el-text`；空状态用 `el-empty`；校验用表单规则；不要用多条 `el-alert` 堆砌页面。
+
+### 4.5 表格与分页
+
+- 所有管理列表页使用 `el-table`，启用 `stripe`，加载状态使用 `v-loading`；总览的“最近短链”属于 5 条摘要预览，不强制接入分页。
+- 操作列放在右侧并 `fixed="right"`；按钮使用 `link` 样式，危险操作使用 `type="danger"`。
+- 每个管理列表表格必须接入 `TablePagination.vue`，支持总数、每页条数、页码和跳转。
+- 分页状态与数据量变化联动，数据刷新后回到第 1 页；空数据使用 `el-empty`。
+- 短链列表的启用/停用列使用 `el-switch`，带加载态和 `inline-prompt`，切换失败时回滚 UI 并提示。
+- 访问记录和操作审计的“序号”列必须按当前排序倒序显示：最新记录序号最大，分页切换后继续正确计算。
+- 长 URL、UA、Referer、详情等用 `show-overflow-tooltip` 或等价方式处理，不撑破表格布局。
+
+### 4.6 操作审计与用户管理
+
+- 操作审计必须显示操作用户，不能只显示用户 ID。
+- 后端返回的审计记录应补充当前用户名；用户被删除后前端才显示 `已删除用户 #<id>`，没有用户记录时显示“系统”。
+- 现存用户不能被误报为“已删除用户”；删除操作必须确保数据库记录和关联数据实际删除。
+- 审计详情不在表格中直接塞 JSON，使用“查看详情”按钮 + `el-dialog` + `el-descriptions`，JSON 经格式化后用等宽 `pre` 展示。
+- 用户管理支持：
+  - 新增用户（用户名、初始密码、角色）
+  - 编辑角色、启用状态和修改密码
+  - 删除用户（带确认提示和当前用户/最后管理员保护）
+- API Key 管理：
+  - 新增时弹窗，创建成功后单独弹窗展示一次原始密钥
+  - 有效密钥显示“撤销”
+  - 已撤销密钥显示“删除”；后端拒绝删除未撤销密钥
+
+### 4.7 缓存、会话与系统设置
+
+- 会话页面显示用户、角色、IP、UA、登录时间、过期时间、当前会话标识，并提供强制注销。
+- 缓存页面显示条目数、命中、未命中、命中率、TTL 和缓存键明细，并提供刷新、清除缓存。
+- 系统设置使用 `el-form` + `el-input-number`，保存后更新 store 并给出成功提示。
+- 设置项对应用户要求的日志和访问记录最长保留时间，以及会话时长。
+
+### 4.8 亮暗主题
+
+- 使用 Element Plus 官方暗色变量；不要在亮暗切换时替换组件库。
+- 主题状态由 `web/src/stores/theme.ts` 统一管理：
+  - 首次访问跟随 `prefers-color-scheme`
+  - 手动切换后写入 `localStorage`（`shorturl-theme`）
+  - 在 `document.documentElement` 切换 `dark` class 和 `color-scheme`
+  - `main.ts` 在挂载前初始化主题
+- 主题切换按钮：
+  - 后台：固定侧栏底部用户信息右侧，圆形 `el-button`，带 `Moon` / `Sunny` 图标、Tooltip 与 `aria-label`
+  - 登录页：右上角圆形按钮
+- 所有页面不得残留硬编码白底/深色文字：
+  - 背景、文字、边框、填充使用 `--el-*`
+  - 侧栏使用 `:root` / `html.dark` 下的 `--app-aside-*` 变量
+  - 图表使用 `getComputedStyle` 读取 `--el-color-primary`、`--el-text-color-*`、`--el-border-color-*`、`--el-bg-color-overlay`，切换主题后重新渲染
+- 亮暗两种主题都要检查卡片、表格、输入框、下拉层、日期选择器、抽屉、弹窗、空状态和 ECharts。
+
+### 4.9 视觉与可访问性
+
+- 保持一致的间距层级：卡片间距 16px，主内容内边距 28px/32px（窄屏 20px），卡片内边距使用 Element Plus 默认或统一变量。
+- 不保留未使用的旧样式；重构 `style.css` 时确认页面仍使用相关 class。
+- 图标按钮必须提供 `aria-label` 或可见文字；纯图标操作配 `el-tooltip`。
+- 操作热区、加载态、禁用态和焦点态使用 Element Plus 默认行为，不用自定义 CSS 破坏。
+- 文案简洁直接，使用中文界面；日期使用 `zh-CN` 格式。
+- 页面调整以“无视觉冲突、对齐清晰、可扫描”为目标，不引入新的装饰性配色或与 Element Plus 冲突的圆角/阴影。
+
+## 5. ESLint、TypeScript 与构建
+
+- 前端 ESLint 必须使用 `@antfu/eslint-config`，配置文件为 `web/eslint.config.mjs`。
+- 不要关闭规则来绕过问题；修复实际代码。当前项目保留的少量规则关闭项不要随意扩大。
+- TypeScript 使用 `strict: true`，不引入隐式 `any` 或忽略类型错误。
+- `npm run build` 必须通过 `vue-tsc --noEmit` 和 Vite 构建。
+- 路由继续使用动态 `import()` 懒加载。
+- Vite 分包保持：
+  - `vendor-vue`
+  - `vendor-element-plus`
+  - `vendor-echarts`
+  - `vendor-axios`
+  - 其他 `vendor`
+- 不要把构建产物 `web/dist` 或依赖目录提交到 Git。
+
+## 6. Git、许可证与推送
+
+- 仓库已初始化 Git，远端 `origin` 指向 `https://github.com/lyimoexiao/shorturl.git`，默认分支 `main`。
+- 当前许可证为 MIT，见仓库根目录 `LICENSE`；不要删除或替换。
+- 提交必须使用全局 Git 配置：
+
+```bash
+git config --global user.name
+git config --global user.email
+```
+
+不要使用 `git -c user.name=...`、`git -c user.email=...` 或仓库级身份覆盖全局配置。
+
+- 提交信息使用 Conventional Commits，且按用户要求只写简短单行，不写正文：
+  - `feat: ...`
+  - `fix: ...`
+  - `refactor: ...`
+  - `docs: ...`
+  - `chore: ...`
+- 一个提交只包含一个目标；提交前检查 `git diff --check` 和 `git diff --cached --stat`。
+- 除用户明确要求只保留本地外，完成并验证后提交并推送到 `origin main`。
+- 推送前确认 `git status` 不含 `data/`、`.env`、`web/dist/`、`web/node_modules/`、临时文件或无关改动。
+
+## 7. 验证与交付
+
+### 7.1 必跑命令
+
+修改后端：
+
+```bash
+gofmt -w cmd/server internal
+go vet ./...
+go test ./...
+```
+
+修改前端：
+
+```bash
+cd web
+npm run lint
+npm run build
+```
+
+修改 UI 时增加实际浏览器验证：
+
+- 登录页 / 主布局 / 对应页面
+- 亮色与暗色主题
+- 表格分页、弹窗、抽屉、开关和空状态
+- 1200px 响应式断点
+
+### 7.2 验证边界
+
+- 后端测试使用临时 `DATA_DIR` 和临时数据库，不碰用户开发数据。
+- 不把真实密码、Cookie、API Key 写入测试快照、日志或最终回复。
+- 没有运行的检查不要声称已通过；若某环境或检查无法运行，在最终回复明确说明。
+- UI 修改至少检查亮色和暗色，不能只凭代码判断 Element Plus 组件样式。
+
+## 8. 代码评审清单
+
+- [ ] 变更只覆盖当前目标，没有混入无关重构。
+- [ ] 权限、资源归属、输入校验和错误状态正确。
+- [ ] 审计记录包含实际操作者和必要详情。
+- [ ] 缓存失效和 balancer 状态重置与写入操作同步。
+- [ ] 前端使用 Element Plus 表单、表格、分页、弹窗和抽屉规范。
+- [ ] 中文 `ElConfigProvider` 仍生效。
+- [ ] 固定左侧栏、无顶部 Header、标题只在主内容一次。
+- [ ] 短链表单仍是右侧 `el-drawer`，规则编辑器不是 JSON 文本框。
+- [ ] 操作审计显示用户、详情用弹窗、日志序号倒序。
+- [ ] 亮暗主题、侧栏底部切换按钮和图表配色正常。
+- [ ] 没有滥用 `ElAlert`，没有原生弹窗。
+- [ ] `npm run lint`、`npm run build`、必要的 Go 检查通过。
+- [ ] 文档、README 与当前实现一致。
+- [ ] 提交只含预期文件，使用全局 Git 配置，提交信息为简短单行 Conventional Commit。

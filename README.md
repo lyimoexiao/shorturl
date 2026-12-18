@@ -29,8 +29,17 @@ internal/httpapi        HTTP 路由和处理器
 internal/model          GORM 数据模型
 internal/store           SQLite、迁移和清理任务
 web/src/components      Element Plus 页面组件
+web/src/router          Vue Router 路由与权限守卫
 web/src/stores          Pinia 状态层
+docs                    面向 Agent 与开发者的架构规范
+AGENTS.md               Coding Agent 开发入口
 ```
+
+## 开发文档
+
+- [AGENTS.md](AGENTS.md)：Agent 必读入口与工作流程
+- [开发文档](docs/development.md)：架构、数据模型、运行流程与当前边界
+- [项目规范](docs/code-standards.md)：Element Plus、界面交互、分包、Git 与验证规范
 
 ## 开发运行
 
