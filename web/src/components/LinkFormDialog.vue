@@ -15,6 +15,7 @@ const form = reactive({
   code: '',
   routing_mode: 'single' as RoutingMode,
   targets: [{ url: '', weight: 1 }] as RedirectTarget[],
+  probe_enabled: false,
   probe_interval_seconds: 30,
   probe_status_codes: [] as Array<number | string>,
   expires_at: '',
@@ -40,7 +41,7 @@ const statusCodeOptions = computed(() => {
 })
 const routingDescriptions: Record<RoutingMode, string> = {
   single: '所有未命中规则的访问跳转到唯一目标地址',
-  round_robin: '按权重轮询分发到多个目标地址',
+  round_robin: '按权重轮询分发到多个目标地址，可开启存活探测自动跳过异常目标',
   failover: '按顺序探测目标可用性，优先使用第一个健康目标'
 }
 const targetUrlRules = [
@@ -58,6 +59,7 @@ const rules: FormRules = {
   probe_interval_seconds: [{ required: true, message: '请设置探测间隔', trigger: 'change' }]
 }
 const visibleTargets = computed(() => form.routing_mode === 'single' ? form.targets.slice(0, 1) : form.targets)
+const probeSettingsVisible = computed(() => form.routing_mode === 'failover' || (form.routing_mode === 'round_robin' && form.probe_enabled))
 
 function isValidURL(value: string) {
   try {
@@ -81,6 +83,7 @@ watch(() => [props.modelValue, props.link], () => {
     code: props.link?.code || '',
     routing_mode: props.link?.routing_mode || 'single',
     targets: normalizeTargets(props.link),
+    probe_enabled: props.link?.probe_enabled ?? (props.link?.routing_mode === 'failover'),
     probe_interval_seconds: props.link?.probe_interval_seconds || 30,
     probe_status_codes: props.link?.probe_status_codes ? [...props.link.probe_status_codes] : [],
     expires_at: props.link?.expires_at ? props.link.expires_at.slice(0, 16) : '',
@@ -155,7 +158,8 @@ async function save() {
     }
   }
   let probeStatusCodes: number[] = []
-  if (form.routing_mode === 'failover') {
+  const probeEnabled = form.routing_mode === 'failover' || (form.routing_mode === 'round_robin' && form.probe_enabled)
+  if (probeEnabled) {
     const parsedCodes = form.probe_status_codes.map(code => Number(String(code).trim()))
     if (parsedCodes.some(code => !Number.isInteger(code) || code < 100 || code > 599)) {
       ElMessage.warning('正常状态码必须是 100-599 的整数')
@@ -171,6 +175,7 @@ async function save() {
       url: target.url.trim(),
       weight: form.routing_mode === 'round_robin' ? target.weight || 1 : 1
     })),
+    probe_enabled: probeEnabled,
     probe_interval_seconds: form.probe_interval_seconds,
     probe_status_codes: probeStatusCodes,
     expires_at: form.expires_at ? new Date(form.expires_at).toISOString() : null,
@@ -238,9 +243,15 @@ async function save() {
             </el-form-item>
           </el-col>
         </el-row>
-        <el-row v-if="form.routing_mode === 'failover'" :gutter="16">
+        <el-form-item v-if="form.routing_mode === 'round_robin'" label="存活探测">
+          <div style="display: flex; align-items: center; gap: 12px; width: 100%">
+            <el-switch v-model="form.probe_enabled" active-text="开启" inactive-text="关闭" />
+            <el-text type="info" size="small">探测失败的目标将自动跳过，仅向健康目标按权重分发</el-text>
+          </div>
+        </el-form-item>
+        <el-row v-if="probeSettingsVisible" :gutter="16">
           <el-col :span="10">
-            <el-form-item label="主备探测间隔（秒）" prop="probe_interval_seconds">
+            <el-form-item :label="form.routing_mode === 'failover' ? '主备探测间隔（秒）' : '存活探测间隔（秒）'" prop="probe_interval_seconds">
               <el-input-number v-model="form.probe_interval_seconds" :min="1" :max="3600" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
@@ -252,7 +263,7 @@ async function save() {
             </el-form-item>
           </el-col>
         </el-row>
-        <el-text v-if="form.routing_mode === 'failover'" type="info" size="small" style="display: block; margin: -8px 0 14px">探测响应命中配置状态码时视为健康；留空时 200-399 均视为正常</el-text>
+        <el-text v-if="probeSettingsVisible" type="info" size="small" style="display: block; margin: -8px 0 14px">{{ form.routing_mode === 'failover' ? '探测响应命中配置状态码时视为健康；留空时 200-399 均视为正常' : '仅向健康目标按权重轮询，全部异常时回退到正常轮询；留空时 200-399 均视为正常' }}</el-text>
       </el-card>
 
       <el-row :gutter="16">

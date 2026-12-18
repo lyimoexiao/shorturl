@@ -111,8 +111,10 @@ go run ./cmd/server
 短链支持 `routing_mode` 配置：
 
 - `single`：单目标模式，使用 `targets` 中的第一个目标
-- `round_robin`：按 `weight` 加权轮询多个目标
-- `failover`：按目标顺序做 HTTP 健康探测，优先使用第一个可用目标，探测间隔由 `probe_interval_seconds` 控制，正常状态码由 `probe_status_codes` 配置（留空默认 200-399）
+- `round_robin`：按 `weight` 加权轮询多个目标；设置 `probe_enabled: true` 后开启存活探测，仅向健康目标分发，全部异常时回退到正常轮询
+- `failover`：按目标顺序做 HTTP 健康探测，优先使用第一个可用目标；探测默认开启
+
+负载均衡存活探测和主备探测均使用 `probe_interval_seconds` 控制探测间隔，使用 `probe_status_codes` 配置正常状态码（留空默认 200-399）。
 
 `targets` 示例：
 

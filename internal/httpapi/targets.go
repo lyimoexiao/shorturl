@@ -105,6 +105,20 @@ func prepareProbeStatusCodes(input []int) ([]int, string) {
 	return codes, ""
 }
 
+func resolveProbeEnabled(input *bool, mode string, fallback bool) bool {
+	switch mode {
+	case routingFailover:
+		return true
+	case routingRoundRobin:
+		if input != nil {
+			return *input
+		}
+		return fallback
+	default:
+		return false
+	}
+}
+
 func linkTargets(link model.Link) []model.RedirectTarget {
 	targets := []model.RedirectTarget{}
 	if link.TargetsJSON != "" {
@@ -146,6 +160,17 @@ func linkProbeInterval(link model.Link) int {
 	return link.ProbeIntervalSeconds
 }
 
+func linkProbeEnabled(link model.Link, mode string) bool {
+	switch mode {
+	case routingFailover:
+		return true
+	case routingRoundRobin:
+		return link.ProbeEnabled
+	default:
+		return false
+	}
+}
+
 func linkProbeStatusCodes(link model.Link) []int {
 	codes := []int{}
 	if link.ProbeStatusCodesJSON != "" {
@@ -165,7 +190,14 @@ func linkProbeStatusCodes(link model.Link) []int {
 func (s *Server) baseTarget(link model.Link) string {
 	targets := linkTargets(link)
 	mode := linkRoutingMode(link, len(targets))
-	target := s.resolver.Select(link.Code, targets, mode, time.Duration(linkProbeInterval(link))*time.Second, linkProbeStatusCodes(link))
+	target := s.resolver.SelectWithProbe(
+		link.Code,
+		targets,
+		mode,
+		linkProbeEnabled(link, mode),
+		time.Duration(linkProbeInterval(link))*time.Second,
+		linkProbeStatusCodes(link),
+	)
 	if target == "" {
 		return link.DestinationURL
 	}

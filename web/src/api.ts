@@ -33,6 +33,7 @@ export interface Link {
   destination_url: string
   routing_mode: RoutingMode
   targets: RedirectTarget[]
+  probe_enabled: boolean
   probe_interval_seconds: number
   probe_status_codes: number[]
   owner_id: number

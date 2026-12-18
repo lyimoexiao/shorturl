@@ -24,6 +24,7 @@ type linkResponse struct {
 	DestinationURL       string                 `json:"destination_url"`
 	RoutingMode          string                 `json:"routing_mode"`
 	Targets              []model.RedirectTarget `json:"targets"`
+	ProbeEnabled         bool                   `json:"probe_enabled"`
 	ProbeIntervalSeconds int                    `json:"probe_interval_seconds"`
 	ProbeStatusCodes     []int                  `json:"probe_status_codes"`
 	OwnerID              uint                   `json:"owner_id"`
@@ -44,13 +45,15 @@ func toLinkResponse(link model.Link, serverURL string) linkResponse {
 	if len(targets) > 0 {
 		destinationURL = targets[0].URL
 	}
+	routingMode := linkRoutingMode(link, len(targets))
 	return linkResponse{
 		ID:                   link.ID,
 		Code:                 link.Code,
 		ShortURL:             strings.TrimRight(serverURL, "/") + "/" + link.Code,
 		DestinationURL:       destinationURL,
-		RoutingMode:          linkRoutingMode(link, len(targets)),
+		RoutingMode:          routingMode,
 		Targets:              targets,
+		ProbeEnabled:         linkProbeEnabled(link, routingMode),
 		ProbeIntervalSeconds: linkProbeInterval(link),
 		ProbeStatusCodes:     linkProbeStatusCodes(link),
 		OwnerID:              link.OwnerID,

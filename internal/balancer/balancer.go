@@ -43,12 +43,16 @@ func New() *Resolver {
 }
 
 func (r *Resolver) Select(code string, targets []model.RedirectTarget, mode string, probeInterval time.Duration, healthyStatusCodes []int) string {
+	return r.SelectWithProbe(code, targets, mode, mode == "failover", probeInterval, healthyStatusCodes)
+}
+
+func (r *Resolver) SelectWithProbe(code string, targets []model.RedirectTarget, mode string, probeEnabled bool, probeInterval time.Duration, healthyStatusCodes []int) string {
 	if len(targets) == 0 {
 		return ""
 	}
 	switch mode {
 	case "round_robin":
-		return r.roundRobin(code, targets)
+		return r.roundRobin(code, targets, probeEnabled, probeInterval, healthyStatusCodes)
 	case "failover":
 		return r.failover(targets, probeInterval, healthyStatusCodes)
 	default:
@@ -62,7 +66,12 @@ func (r *Resolver) Reset(code string) {
 	delete(r.counters, code)
 }
 
-func (r *Resolver) roundRobin(code string, targets []model.RedirectTarget) string {
+func (r *Resolver) roundRobin(code string, targets []model.RedirectTarget, probeEnabled bool, probeInterval time.Duration, healthyStatusCodes []int) string {
+	if probeEnabled {
+		if healthy := r.healthyTargets(targets, probeInterval, healthyStatusCodes); len(healthy) > 0 {
+			targets = healthy
+		}
+	}
 	totalWeight := 0
 	weights := make([]int, len(targets))
 	for index, target := range targets {
@@ -90,6 +99,30 @@ func (r *Resolver) roundRobin(code string, targets []model.RedirectTarget) strin
 		position -= weight
 	}
 	return targets[0].URL
+}
+
+func (r *Resolver) healthyTargets(targets []model.RedirectTarget, probeInterval time.Duration, healthyStatusCodes []int) []model.RedirectTarget {
+	if probeInterval <= 0 {
+		probeInterval = 30 * time.Second
+	}
+	healthy := make([]bool, len(targets))
+	var waitGroup sync.WaitGroup
+	for index, target := range targets {
+		waitGroup.Add(1)
+		go func(index int, targetURL string) {
+			defer waitGroup.Done()
+			healthy[index] = r.isHealthy(targetURL, probeInterval, healthyStatusCodes)
+		}(index, target.URL)
+	}
+	waitGroup.Wait()
+
+	result := make([]model.RedirectTarget, 0, len(targets))
+	for index, target := range targets {
+		if healthy[index] {
+			result = append(result, target)
+		}
+	}
+	return result
 }
 
 func (r *Resolver) failover(targets []model.RedirectTarget, probeInterval time.Duration, healthyStatusCodes []int) string {

@@ -17,6 +17,7 @@ type linkRequest struct {
 	DestinationURL       string                 `json:"destination_url"`
 	RoutingMode          string                 `json:"routing_mode"`
 	Targets              []model.RedirectTarget `json:"targets"`
+	ProbeEnabled         *bool                  `json:"probe_enabled,omitempty"`
 	ProbeIntervalSeconds int                    `json:"probe_interval_seconds"`
 	ProbeStatusCodes     []int                  `json:"probe_status_codes"`
 	ExpiresAt            *time.Time             `json:"expires_at,omitempty"`
@@ -70,11 +71,13 @@ func (s *Server) createLink(w http.ResponseWriter, r *http.Request) {
 	if input.Active != nil {
 		active = *input.Active
 	}
+	probeEnabled := resolveProbeEnabled(input.ProbeEnabled, routingMode, false)
 	link := model.Link{
 		Code:                 code,
 		DestinationURL:       destinationURL,
 		RoutingMode:          routingMode,
 		TargetsJSON:          marshalString(targets),
+		ProbeEnabled:         probeEnabled,
 		ProbeIntervalSeconds: probeSeconds,
 		ProbeStatusCodesJSON: marshalString(statusCodes),
 		OwnerID:              current.ID,
@@ -92,6 +95,7 @@ func (s *Server) createLink(w http.ResponseWriter, r *http.Request) {
 		"destination_url":    link.DestinationURL,
 		"routing_mode":       link.RoutingMode,
 		"target_count":       len(targets),
+		"probe_enabled":      probeEnabled,
 		"probe_status_codes": statusCodes,
 	})
 	writeJSON(w, http.StatusCreated, toLinkResponse(link, s.config.ServerURL))
@@ -140,11 +144,13 @@ func (s *Server) updateLink(w http.ResponseWriter, r *http.Request) {
 	if input.Active != nil {
 		active = *input.Active
 	}
+	probeEnabled := resolveProbeEnabled(input.ProbeEnabled, routingMode, link.ProbeEnabled)
 	oldCode := link.Code
 	link.Code = code
 	link.DestinationURL = destinationURL
 	link.RoutingMode = routingMode
 	link.TargetsJSON = marshalString(targets)
+	link.ProbeEnabled = probeEnabled
 	link.ProbeIntervalSeconds = probeSeconds
 	link.ProbeStatusCodesJSON = marshalString(statusCodes)
 	link.ExpiresAt = input.ExpiresAt

@@ -38,6 +38,7 @@ function buildUpdatePayload(link: Link, active: boolean) {
     destination_url: link.destination_url,
     routing_mode: link.routing_mode,
     targets,
+    probe_enabled: link.probe_enabled,
     probe_interval_seconds: link.probe_interval_seconds || 30,
     probe_status_codes: link.probe_status_codes || [],
     expires_at: link.expires_at || null,
@@ -83,7 +84,7 @@ async function remove(link: Link) {
       <el-table :data="pagedLinks" v-loading="admin.loading" stripe>
         <el-table-column prop="code" label="短码" width="130"><template #default="scope"><el-link :href="scope.row.short_url" target="_blank" type="primary">{{ scope.row.code }}</el-link></template></el-table-column>
         <el-table-column prop="destination_url" label="主目标地址" min-width="240" show-overflow-tooltip />
-        <el-table-column label="分发" width="130"><template #default="scope"><el-tag v-if="scope.row.routing_mode === 'round_robin'" size="small" type="success" effect="plain">负载均衡 ×{{ scope.row.targets.length }}</el-tag><el-tag v-else-if="scope.row.routing_mode === 'failover'" size="small" type="warning" effect="plain">主备探测 ×{{ scope.row.targets.length }}</el-tag><el-tag v-else size="small" effect="plain">单目标</el-tag></template></el-table-column>
+        <el-table-column label="分发" width="140"><template #default="scope"><el-tag v-if="scope.row.routing_mode === 'round_robin'" size="small" type="success" effect="plain">{{ scope.row.probe_enabled ? '负载均衡探测' : '负载均衡' }} ×{{ scope.row.targets.length }}</el-tag><el-tag v-else-if="scope.row.routing_mode === 'failover'" size="small" type="warning" effect="plain">主备探测 ×{{ scope.row.targets.length }}</el-tag><el-tag v-else size="small" effect="plain">单目标</el-tag></template></el-table-column>
         <el-table-column label="规则" width="90"><template #default="scope"><el-tag size="small" effect="plain">{{ scope.row.rules.length }} 条</el-tag></template></el-table-column>
         <el-table-column label="状态" width="100"><template #default="scope"><el-switch :model-value="scope.row.active" :loading="switchingIds.has(scope.row.id)" :width="56" inline-prompt active-text="启用" inactive-text="停用" @change="value => toggleActive(scope.row, Boolean(value))" /></template></el-table-column>
         <el-table-column prop="created_at" label="创建时间" width="180"><template #default="scope">{{ new Date(scope.row.created_at).toLocaleString('zh-CN') }}</template></el-table-column>
