@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | Phase 0 契约与验证 | 已完成 | 固化 Manifest、插件包、`target.resolve` 输入输出、宿主 HTTP 能力、资源限制与许可证 |
 | Phase 1 核心插件与 OpenList 闭环 | 已完成 | 插件宿主、密钥加密、生命周期、管理 API/页面、短链插件目标、OpenList 官方插件 |
-| Phase 2 探测与安全加固 | 部分完成 | 静态/插件混合多目标、插件目标健康探测、可配置状态码、成员可用、按插件清缓存已实现；负缓存、熔断、密钥轮换等未实现 |
+| Phase 2 宿主扩展与安全加固 | 已完成 | 多实例/列表字段/嵌套密钥、资源浏览 Explorer、页面渲染、请求守卫、人机验证、插件建链、域名注册、插件页面 iframe 与六个官方插件已实现；插件解析失败负缓存、熔断与密钥轮换未实现 |
 | Phase 3 生态扩展 | 规划中 | 签名/市场、插件 SDK、更多扩展点、异步事件与第三方开发者文档 |
 
 ## 2. 目标与边界
@@ -18,10 +18,11 @@
 ### 2.1 目标
 
 - 保持核心短链、规则、负载均衡、探测、审计和统计稳定，把外部服务解析逻辑隔离到可独立发布和升级的插件中。
-- 支持静态 URL 与插件动态目标混合使用；跳转时先在请求链路内解析插件目标，再返回最终地址。
+- 支持静态 URL 与插件动态目标混合使用；跳转时先在请求链路内解析插件目标，再执行请求守卫并返回最终地址。
 - 通过 Extism WASM 沙箱运行官方与后续第三方同步插件，默认最小权限，限制网络、密钥、超时、内存和响应大小。
 - 插件安装、配置、启停、测试、升级、清缓存和删除全部在 Element Plus 管理后台完成，表单由 Manifest 驱动，禁止手写 JSON。
-- OpenList 作为首个官方插件，将配置的 OpenList 文件路径解析为下载直链，统一走 ShortURL 的规则、多目标、探测、访问记录和审计体系。
+- 支持插件提供的首页、403/404/503 页面、人机验证、中间页、公共短链创建、多域名短链、资源浏览管理页与后台 iframe 页面。
+- 官方插件（OpenList、自定义页面、验证挑战、中间页、公共短链、多域名短链）统一走 ShortURL 的规则、多目标、探测、访问记录和审计体系。
 
 ### 2.2 非目标与当前不做的事
 
@@ -42,12 +43,14 @@
 internal/plugin 宿主（Manifest、权限、密钥、WASM 运行时、缓存、生命周期）
         │
         ├── Extism + Wazero（受控 WASM 沙箱）
+        ├── 扩展导出：target_resolve / page_render / request_guard / challenge_verify / browse_list / http_handle
         ├── shorturl_http 宿主函数（白名单出站 + SSRF 防护）
+        ├── shorturl_create_link 宿主函数（links.write 权限 + 域名/唯一性校验）
         ├── 运行时配置注入（按权限提供普通配置与密钥）
         └── 插件运行时变量（内存 KV，受 max_var_bytes 限制）
                 │
                 ▼
-OpenList HTTP API / 后续受支持的插件上游
+外部服务 / 浏览器页面 / 后台 iframe
 ```
 
 仓库边界：
@@ -57,7 +60,7 @@ OpenList HTTP API / 后续受支持的插件上游
 | `lyimoexiao/shorturl` | 短链核心、插件宿主、Manifest/ABI 校验、管理后台、审计、缓存和探测 |
 | `lyimoexiao/shorturl-plugins` | 官方插件源码、Manifest、构建/打包脚本与发布说明 |
 
-`shorturl` 模块路径为 `shorturl`，插件仓库不得导入 `shorturl/internal/...`。宿主与插件只通过 Extism 导出函数、JSON 输入输出和 `shorturl_http` 宿主函数通信。
+`shorturl` 模块路径为 `shorturl`，插件仓库不得导入 `shorturl/internal/...`。宿主与插件只通过 Extism 导出函数、JSON 输入输出、`shorturl_http` 与 `shorturl_create_link` 宿主函数通信。
 
 ## 4. 当前 ABI 与 Manifest 契约
 
@@ -72,22 +75,25 @@ Manifest 文件为插件包根目录的 `manifest.json`，当前版本：
 - `version`: SemVer，例如 `0.1.0`
 - `entrypoint`: 顶层 `.wasm` 文件名，例如 `plugin.wasm`
 - `entrypoint_sha256`: 可选 64 位十六进制摘要；提供时必须与实际 WASM SHA-256 一致，宿主会计算并写入规范化 Manifest
-- `extensions`: 当前必须且只能声明 `target.resolve`
-- `permissions`: 可声明 `http.request`、`secrets.read`、`kv.readwrite`、`request.read`
+- `extensions`: 至少声明一个已支持扩展：`target.resolve`、`page.render`、`request.guard`、`challenge.verify`、`resource.browse`、`http.handle`、`domain.registry`
+- `permissions`: 可声明 `http.request`、`secrets.read`、`kv.readwrite`、`request.read`、`links.write`
 - `allowed_hosts`: 固定主机或 `http(s)` origin 列表，最多 64 项
-- `allowed_host_fields`: 引用字符串配置字段作为出站 origin 白名单，最多 64 项
+- `allowed_host_fields`: 引用字符串字段或 `列表字段.子字段` 作为出站 origin 白名单，最多 64 项
 - `allow_private_network_field`: 引用布尔配置字段，决定是否允许访问受信私网/loopback
-- `secret_fields`: 必须与 `config_fields` 中 `secret: true` 的字段集合一致
+- `secret_fields`: 宿主从 `config_fields`（顶层及列表条目）的 `secret: true` 字段自动规范化生成，包含嵌套路径 `列表字段.条目标识.子字段`
 - `config_fields`: 插件实例配置 Schema，最多 64 项
 - `target_fields`: 短链目标配置 Schema，最多 64 项
+- `admin_pages`: 可选管理页面声明，最多 8 项；每项含 `key`、`title`、`route`、`menu`、`description`
 - `limits`: 运行时资源限制
 
 约束：
 
 - 声明 `http.request` 时必须同时声明 `allowed_hosts` 或 `allowed_host_fields`。
 - 声明 `allowed_host_fields` / `allow_private_network_field` 时必须声明 `http.request`。
-- 声明任一 `secret` 配置字段时必须声明 `secrets.read`；目标字段不允许标记为密钥。
-- 字段类型支持 `string`、`number`、`integer`、`boolean`、`select`；字符串可配置 `format: "uri"`、`pattern`、`rows`，数字可配置 `min`/`max`，下拉必须提供非空且不重复的 `options`。
+- `challenge.verify` 依赖 `request.guard`；`request.guard` 依赖 `request.read`；`admin_pages` 依赖 `http.handle`；`domain.registry` 要求配置字段 `domains` 为 `list` 且条目含必填非密钥字符串字段 `domain`。
+- 声明任一 `secret` 配置字段（含列表条目）时必须声明 `secrets.read`；目标字段不允许标记为密钥。
+- 字段类型支持 `string`、`number`、`integer`、`boolean`、`select`、`list`；字符串可配置 `format: "uri"`、`pattern`、`rows`，数字可配置 `min`/`max`，下拉必须提供非空且不重复的 `options`。
+- `list` 字段仅用于 `config_fields`/`target_fields` 顶层（不可嵌套列表），必须声明 `item_fields` 与 `item_key_field`（引用必填非密钥字符串子字段），可选 `min_items`/`max_items`（0–32）；条目键在列表内唯一，条目内允许 `secret` 子字段。
 - 每组字段最多 64 项，下拉选项最多 64 项，允许主机条目最多 64 项，扩展/权限最多各 16 项；字段标签最多 100 字符，描述最多 2000 字符，占位符最多 200 字符，正则最多 512 字符。
 - 默认限制：`timeout_ms` 100–10000（默认 2000）、`memory_mb` 16–256（默认 64）、`max_http_response_bytes` 64 KiB–8 MiB（默认 1 MiB）、`max_var_bytes` 16 KiB–4 MiB（默认 1 MiB）。
 - 未知顶层 Manifest 字段会被拒绝，避免契约漂移。
@@ -106,28 +112,23 @@ Manifest 文件为插件包根目录的 `manifest.json`，当前版本：
 
 ```text
 target_resolve() -> JSON
+page_render() -> JSON
+request_guard() -> JSON
+challenge_verify() -> JSON
+browse_list() -> JSON
+http_handle() -> JSON
 test_connection() -> JSON
 ```
 
-`target_resolve` 输入：
+按 Manifest `extensions` 启用对应导出；`test_connection` 所有插件均可实现。各导出通过 `pdk.InputJSON` / `pdk.OutputJSON` 交换 JSON。
 
-```json
-{
-  "target_config": {
-    "path": "/downloads/demo.zip"
-  },
-  "context": {
-    "link_code": "download",
-    "country_code": "US",
-    "client_ip": "203.0.113.10"
-  }
-}
-```
+#### target.resolve
 
-- `context` 仅当插件声明 `request.read` 时提供；即使声明，也只包含当前短码、非空国家代码和客户端 IP，不包含 Cookie、请求头或请求体。
+输入包含 `target_config` 与可选 `context`；`context` 仅当声明 `request.read` 时提供，白名单字段为 `link_code`、`code`、`target_url`、`country_code`、`client_ip`、`user_agent`、`referer`、`path`、`method`、`host`、`base_url`，不包含 Cookie、Authorization 或原始请求体。
+
 - 插件通过 `pdk.GetConfig(key)` 读取 Manifest `config_fields` 中的普通配置和已授权密钥。
-
-`target_resolve` 输出：
+  - 列表字段配置以 JSON 字符串形式注入；嵌套密钥按 `pdk.GetConfig("列表字段.条目标识.子字段")` 读取。
+- 输出：
 
 ```json
 {
@@ -141,6 +142,30 @@ test_connection() -> JSON
 ```
 
 失败输出使用 `ok: false`、`error_code` 和脱敏后的 `message`。宿主会再次校验 `target_url` 必须为 `http`/`https`、有 Host、无凭据；解析缓存 TTL 会被限制在 0–3600 秒，默认 60 秒，0 表示不缓存。插件不能自行写 HTTP 响应、指定状态码、修改访问日志或绕过规则。
+
+#### page.render
+
+输入 `{"page": "home|forbidden|not_found|error", "context": {...}}`。页面上下文包含 `page`、`status`、`code`、`path`、`host`、`base_url`、`message`，并可按 `request.read` 追加白名单请求字段。输出 `{ok, handled, html, message}`；`handled=false` 时宿主继续回退纯文本响应。HTML 最大 512 KiB、必须为 UTF-8 且非空，渲染前宿主会对已知密钥脱敏。
+
+#### request.guard
+
+输入 `{context}`，额外提供 `plugin_id`、`clearance`（验证通过 Cookie 是否有效）、`challenge_endpoint` 与 `plugin_base_path`。输出 `{action: "allow"|"page"|"deny"|"error", html, message}`：`page` 直接返回 200 HTML，`deny` 映射为 403 并可带脱敏消息，`error` 使跳转返回 503。多个守卫插件按启用顺序执行，任一非 `allow` 立即终止。
+
+#### challenge.verify
+
+输入 `{token, context}`，输出 `{ok, clearance_ttl_seconds, error_code, message}`。仅在插件声明 `challenge.verify` 且启用时可用；宿主将 TTL 限制为 60–86400 秒，签发 HMAC-SHA256 Cookie（绑定插件 ID 与配置修订号），验证通过后浏览器重试原短链。验证接口为 `POST /__shorturl/challenge/verify`。
+
+#### resource.browse
+
+输入 `{source, path, page, page_size}`，输出 `{ok, sources, source, path, parent, entries, total, page, page_size}`。`sources` 为 `{id, label}`，`entries` 为 `{name, path, is_dir, size, modified}`；宿主限制来源最多 32 个、路径 4096 字节、单页最多 100 条、单次条目最多 200 条，并将目录设为不可选、文件设为可选，用于前端 Explorer 选择文件目标。
+
+#### http.handle
+
+输入 `{method, path, query, body, content_type, context}`。上下文只包含 `plugin_id`、`plugin_base_path`、`admin`、`host`、`request_host`、`base_url` 及可选白名单请求字段，**不包含**用户 ID、用户名或角色；`admin` 仅在 `/__shorturl/admin/plugins/{id}/*` 管理员路由下为 `true`。管理路由的审计操作者由宿主上下文另行传递，插件无法伪造。
+
+输出 `{ok, status, content_type, body, cache_control, error_code, message}`；状态码必须在 200–499，Content-Type 只允许 `text/html`、`application/json`、`text/plain`，响应体最大 512 KiB。插件若提供管理页面或管理接口，必须检查 `context.admin` 并拒绝公开路由访问。
+
+#### test_connection
 
 `test_connection` 输出：
 
@@ -184,12 +209,34 @@ test_connection() -> JSON
 - 响应体大小不能超过 Manifest `max_http_response_bytes`；单次请求超时范围 100–10000 ms。
 - 出站详细错误不会直接返回给短链访问者；管理测试页只显示脱敏后的诊断。
 
+### 4.4.1 插件建链能力
+
+`links.write` 通过 Extism 宿主函数 `shorturl_create_link` 提供，插件传入 JSON：
+
+```json
+{
+  "code": "",
+  "code_length": 7,
+  "destination_url": "https://example.com/target",
+  "domain": "go.example.com",
+  "active": true,
+  "expires_at": null,
+  "cache_ttl_seconds": 0
+}
+```
+
+返回 `{ok, id, code, domain, error_code, message}`。宿主强制校验：
+
+- 插件必须已启用、配置完整且声明 `links.write`；`destination_url` 必须为合法 `http(s)` 地址；短码符合 `[A-Za-z0-9_-]{2,64}`，留空时生成随机的 4–64 位短码；`cache_ttl_seconds` 范围 0–86400；域名经 `linkutil.NormalizeDomain` 规范化，若启用了 `domain.registry` 插件则只允许注册域名。
+- `(domain, code)` 唯一冲突返回 `error_code = "conflict"`；创建成功后立即清理对应短链缓存与 `linkmiss` 负缓存。
+- 通过 `/__shorturl/admin/plugins/...` 管理路由调用时，宿主使用该管理请求的当前用户写入操作审计；公开路由不写用户审计。插件不能传入或伪造操作者。
+
 ### 4.5 密钥
 
 - 插件密钥字段通过 `PluginSecret` 单独保存，使用 AES-256-GCM（版本前缀 `v1:`）。
 - 主密钥来自 `SHORTURL_SECRET_KEY`；未配置时宿主在 `DATA_DIR/secret.key` 生成 32 字节随机密钥（权限 `0600`）。
 - 未授予 `secrets.read` 时，宿主在加载运行时前移除全部密钥配置。
-- 管理 API 只返回 `secret_configured`；配置更新留空保持原密钥，可显式清除已配置的非必需密钥。
+- 管理 API 只返回 `secret_configured`（包含 `列表字段.条目标识.子字段` 嵌套路径）；配置更新留空保持原密钥，可显式清除已配置的非必需密钥；列表条目被删除或改键时其旧密钥会被清理。
 - 已实现运行期静态密钥与文件密钥；密钥轮换、KMS/Vault 接入尚未实现。
 
 ## 5. 动态目标与解析流程
@@ -203,7 +250,7 @@ test_connection() -> JSON
   {
     "type": "plugin",
     "plugin_id": "official.openlist",
-    "config": { "path": "/downloads/demo.zip" },
+    "config": { "instance": "primary", "path": "/downloads/demo.zip" },
     "weight": 1
   },
   {
@@ -223,13 +270,13 @@ test_connection() -> JSON
 
 ### 5.2 当前解析顺序
 
-1. 读取短链缓存/数据库，检查启停和过期。
-2. 获取 GeoIP 国家并执行规则；`deny` 或 allow 列表未命中直接 403，不触发插件。
-3. 命中带静态 `target_url` 的最高优先级规则时直接 302。
-4. 使用 `balancer` 选择静态或插件目标；若需要探测，插件目标先通过解析缓存得到最终 URL，再执行统一 HEAD/GET 探测。
-5. 选中插件目标后再次从解析缓存或插件运行时取得地址；校验 URL 后返回 302。
-6. 写入访问记录；插件解析地址的 query 值全部脱敏为 `***`。
-7. 解析失败时返回通用 503，不向访问者泄露上游状态、路径或凭据。
+1. 规范化请求域名并按 `(domain, code)` 读取短链缓存/数据库（域名短链优先，未命中回退通用短链 `domain = ""`）；检查启停和过期；使用 `page.render` 的 `forbidden` / `not_found` / `error` 页面渲染对应错误。
+2. 获取 GeoIP 国家并执行规则；`deny` 或 allow 列表未命中返回 403，不触发目标插件。
+3. 命中带静态 `target_url` 的最高优先级规则时确定目标，否则使用 `balancer` 选择静态或插件目标；若需要探测，插件目标先通过解析缓存得到最终 URL，再执行统一 HEAD/GET 探测。
+4. 选中插件目标后再次从解析缓存或插件运行时取得地址；校验 URL 失败返回 503。
+5. 执行 `request.guard` 插件链（如验证挑战、中间页）：`allow` 继续，`page` 直接返回 200 HTML，`deny` 返回 403，`error` 返回 503。
+6. 通过后返回 302；插件解析地址的 query 值全部脱敏为 `***` 后写入访问记录，记录请求域名、状态、地域与客户端信息。
+7. 解析或守卫失败时返回通用 503（或插件拒绝的 403 页面），不向访问者泄露上游状态、路径或凭据。
 
 ### 5.3 解析缓存与并发
 
@@ -255,66 +302,30 @@ test_connection() -> JSON
 
 - 插件管理接口仅管理员可用。
 - `/api/plugins/available` 对已登录用户返回已启用插件；普通成员只会看到 `member_usable = true` 的插件。
+- `GET /api/plugins/pages` 仅管理员可用；公开插件 HTTP 与管理插件 HTTP 严格分离，管理页面 iframe 只能由管理员路由加载。
 - 插件默认不对成员开放；管理员可在插件配置中开启“成员可用”。
 - 服务端在创建/更新短链时再次检查插件启用状态、配置完整性、成员可用权限和字段 Schema，不依赖前端隐藏。
+- `links.write` 是高风险权限：插件只能通过宿主函数创建普通单目标短链，不能修改/删除已有短链或访问其他用户数据；管理路由创建时由宿主写入实际操作用户的审计记录。
 
-## 7. 官方 OpenList 插件（`official.openlist`）
+## 7. 官方插件
 
-### 7.1 位置与许可证
+官方插件仓库：[`lyimoexiao/shorturl-plugins`](https://github.com/lyimoexiao/shorturl-plugins)，仓库采用 MIT；WASM 静态链接的 Extism Go PDK 使用 BSD-3-Clause，许可证文本随仓库 `licenses/extism-go-pdk-BSD-3-Clause.txt` 提供。所有插件均为独立实现，不与上游服务存在隶属、合作或背书关系；详细配置与行为见各插件 README 及 [开发文档](development.md)。
 
-- 源码位于 `lyimoexiao/shorturl-plugins` 仓库 `plugins/openlist`。
-- 仓库采用 MIT；WASM 静态链接的 Extism Go PDK 使用 BSD-3-Clause，许可证文本随仓库 `licenses/extism-go-pdk-BSD-3-Clause.txt` 提供。
-- 插件不含 OpenList 源码，不链接 AGPL 代码，只调用公开 HTTP API。
-
-### 7.2 配置与目标字段
-
-| 字段 | 类型 | 默认值 | 说明 |
+| 插件 ID | 版本 | 扩展 | 能力摘要 |
 | --- | --- | --- | --- |
-| `base_url` | string (`uri`) | 必填 | OpenList 地址，可带部署路径前缀 |
-| `username` | string | 必填 | 专用 OpenList 服务账号 |
-| `password` | secret string | 必填 | 加密保存、不回显 |
-| `request_timeout_ms` | integer | `2000` | 单次 OpenList 请求超时，范围 100–3000 ms |
-| `cache_ttl_seconds` | integer | `60` | 解析缓存时间，0–3600 秒 |
-| `allow_private_networks` | boolean | `false` | 允许访问受信内网/本机 OpenList，云元数据与 link-local 始终拒绝 |
+| `official.openlist` | 0.2.0 | `target.resolve`、`resource.browse` | 多实例 `instances` 列表（每实例独立密钥）、多文件目标解析、Explorer 目录浏览 |
+| `official.custom-pages` | 0.1.0 | `page.render` | 自定义默认页 `/`、403、404、503 页面，支持占位符与暗色主题 |
+| `official.challenge` | 0.1.0 | `request.guard`、`challenge.verify` | Cloudflare Turnstile / Google reCAPTCHA v2，按短码、UA、Referer、国家地区条件触发 |
+| `official.interstitial` | 0.1.0 | `request.guard` | 按短码、UA、Referer、国家地区展示倒计时中间页 |
+| `official.public-links` | 0.1.0 | `page.render`、`http.handle` | 默认页公共短链创建表单 + 插件专属接口；按当前域名创建，与多域名插件兼容 |
+| `official.multidomain` | 0.1.0 | `http.handle`、`domain.registry` | 多域名独立短码空间；`admin_pages` 后台页面（iframe）；同短码跨域名互不冲突 |
 
-目标字段：
+共同约束：
 
-| 字段 | 类型 | 说明 |
-| --- | --- | --- |
-| `path` | string | 以 `/` 开头的 OpenList 文件路径，匹配 `^/.*`，最长 4096 字节，不允许 NUL/换行；支持中文和空格 |
-
-### 7.3 API 对接与行为
-
-| 用途 | 请求 | 行为 |
-| --- | --- | --- |
-| 连通性测试 | `GET {base_url}/ping` | HTTP 200 且文本为 `pong` |
-| 登录 | `POST {base_url}/api/auth/login` | JSON `{username, password}`，读取 `data.token` |
-| 文件解析 | `GET {base_url}/api/fs/get?path=...` | Bearer token；读取 `data.raw_url`、`data.is_dir` |
-
-实现细节：
-
-- `base_url` 支持路径前缀；拼接 API 路径和解析相对下载地址时保留前缀。
-- 路径经标准 URL 编码；支持中文、空格和特殊字符。
-- 同时检查 HTTP 状态码和业务 `code`（登录与 `fs/get` 接受 `0` 或 `200`）。
-- token 只保存在当前插件运行时的 Extism 变量 `openlist_bearer_token` 中，不写入日志、审计、访问记录或管理接口。
-- `fs/get` 遇到 HTTP 401/403 或业务 code 401/403 时清除 token、重新登录并最多重试一次。
-- 只返回 `data.raw_url`；目录、空 `raw_url`、非 `http(s)`、带凭据的地址一律失败。
-- `raw_url` 为绝对地址、根路径、协议相对地址或相对地址时分别处理；相对地址按配置的 OpenList 基址目录补全。
-- 上游错误只返回脱敏诊断；访问者得到通用 503。
-- 当前不支持 `/@s` 分享路径、受保护路径密码或 `forward_client_ip`。
-
-### 7.4 构建与打包
-
-```bash
-cd plugins/openlist
-./scripts/build.sh
-./scripts/package.sh
-```
-
-- 插件模块使用 Go 1.24，因为 `//go:wasmexport` 从 Go 1.24 起可用；宿主主仓库仍保持 Go 1.23 基线，不需要降级本机 Go。
-- `build.sh` 运行 `go test ./internal/openlist`，再执行 `CGO_ENABLED=0 GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared` 生成 `plugin.wasm`。
-- `package.sh` 产出 `dist/official.openlist-0.1.0.zip`（包含 Manifest 与 WASM）和 `.sha256` 校验文件；构建产物不提交 Git。
-- 管理后台通过“插件管理”上传 ZIP 安装，无需手工编辑文件。
+- 列表配置字段以 `list` Schema 驱动可视化编辑；嵌套密钥通过 `pdk.GetConfig("列表字段.条目标识.子字段")` 获取，管理接口仅返回已配置状态。
+- 每个插件使用 `//go:wasmexport` 导出对应扩展函数；`build.sh` 运行单测并以 `GOOS=wasip1 GOARCH=wasm` 构建 `plugin.wasm`，`package.sh` 生成 `dist/<plugin-id>-<version>.zip` 与 `.sha256`。
+- OpenList 插件 token 只保存在运行时变量中；`raw_url` 解析、401/403 重登重试、相对地址基址补全与路径编码规则保持不变。当前不支持 `/@s` 分享路径、受保护路径密码或 `forward_client_ip`。
+- 带后台页面的插件必须校验 `context.admin`，并通过宿主 `admin_pages` 注册菜单；iframe 页面应跟随宿主主题且不重复页面主标题。
 
 ## 8. 当前管理 API 与界面
 
@@ -323,6 +334,7 @@ cd plugins/openlist
 | 方法与路径 | 权限 | 说明 |
 | --- | --- | --- |
 | `GET /api/plugins/available` | 已登录 | 返回已启用且当前用户可用的目标 Schema |
+| `GET /api/plugins/pages` | 管理员 | 返回已启用插件的管理页面与 `frame_url` |
 | `GET /api/plugins` | 管理员 | 插件列表、状态、权限、配置 Schema 和密钥配置状态 |
 | `POST /api/plugins/install` | 管理员 | multipart 上传字段 `package` 安装插件 |
 | `POST /api/plugins/{id}/upgrade` | 管理员 | multipart 上传同 ID 新包升级 |
@@ -330,8 +342,12 @@ cd plugins/openlist
 | `POST /api/plugins/{id}/enable` | 管理员 | 校验配置并加载后启用 |
 | `POST /api/plugins/{id}/disable` | 管理员 | 停用并清理运行时/解析缓存 |
 | `POST /api/plugins/{id}/test` | 管理员 | 运行连接测试，可带 `target_config` |
+| `POST /api/plugins/{id}/browse` | 已登录（非管理员需 `member_usable`） | 浏览 `resource.browse` 资源列表与目录 |
 | `POST /api/plugins/{id}/cache/clear` | 管理员 | 清理该插件运行时和解析缓存 |
 | `DELETE /api/plugins/{id}` | 管理员 | 仅允许删除已禁用且无短链引用的插件 |
+| `POST /__shorturl/challenge/verify` | 公开 | 校验挑战 token 并签发宿主清除 Cookie |
+| `/__shorturl/plugins/{id}/*` | 公开 | 插件公开 HTTP（`admin=false`） |
+| `/__shorturl/admin/plugins/{id}/*` | 管理员 | 插件管理 HTTP（`admin=true`，携带审计操作者） |
 
 ### 8.2 管理页面
 
@@ -340,9 +356,10 @@ cd plugins/openlist
 - 懒加载路由 `/admin/plugins`，仅管理员可见。
 - `el-table` + `TablePagination` + `v-loading` + `el-empty`；启用状态用 `el-switch`，切换前确认权限。
 - 安装/升级使用 `el-dialog` + `el-upload`；配置使用右侧 `el-drawer`；测试结果使用 `el-dialog` + 步骤表格；删除/清缓存使用 `ElMessageBox.confirm`。
-- 配置表单由 `config_fields` 生成 `el-form` + `FormInstance` + `FormRules`；`PluginFieldControl.vue` 映射到 `el-input`、`el-input-number`、`el-switch`、`el-select`，不暴露 JSON 编辑。
-- 密钥字段仅显示“已配置/未配置”，留空保持当前值；已配置的非必需密钥可勾选清除，已配置的必填密钥不强制重新输入。
-- 短链 Drawer 中每条目标可选择静态 URL 或插件目标，插件目标由 `target_fields` 自动生成可视化表单。
+- 配置表单由 `config_fields` 生成 `el-form` + `FormInstance` + `FormRules`；`PluginFieldControl.vue` 映射到 `el-input`、`el-input-number`、`el-switch`、`el-select`，`PluginListField.vue` 处理 `list` 字段的增删、排序和条目校验，不暴露 JSON 编辑。
+- 密钥字段（含 `列表字段.条目标识.子字段`）仅显示“已配置/未配置”，留空保持当前值；已配置的非必需密钥可勾选清除，已配置的必填密钥不强制重新输入。
+- 短链 Drawer 中每条目标可选择静态 URL 或插件目标，插件目标由 `target_fields` 自动生成可视化表单，并通过 `PluginExplorerDialog.vue` 浏览 `resource.browse` 资源选择文件。
+- 插件管理菜单通过 `AdminLayout.vue` 动态渲染，点击进入 `/admin/plugin-pages/:pluginId/:pageKey`，由 `PluginPageView.vue` 在同源 iframe 中渲染并同步亮暗主题。
 
 ### 8.3 缓存与审计
 
@@ -354,11 +371,12 @@ cd plugins/openlist
 
 ### 9.1 近期加固（原 Phase 2 剩余项）
 
-- 为插件解析失败增加短时负缓存、实例级熔断和半开探测，避免上游故障放大。
+- 为插件目标解析失败增加短时负缓存、实例级熔断和半开探测，避免上游故障放大（当前 `linkmiss` 仅用于短链域名回退，不缓存插件失败）。
 - 增加按插件/目标的故障诊断指标（解析耗时、缓存命中、失败类型），同时保持签名 URL 和凭据脱敏。
 - 支持规则引用目标 ID（包括插件目标），保留现有静态 `target_url` 兼容。
 - 完善密钥轮换与旧版本密文兼容，评估环境变量引用或外部密钥管理。
 - 评估 OpenList `/@s` 分享路径、受保护路径密码和显式 `forward_client_ip`。
+- 为插件管理页面增加更严格的内容安全策略（CSP）与可选沙箱属性，评估插件声明式表单页能力。
 - 补充官方插件版本兼容矩阵、升级说明和发布流程。
 
 ### 9.2 生态扩展（原 Phase 3）
@@ -374,6 +392,7 @@ cd plugins/openlist
 - 修改插件行为前先阅读 [开发文档](development.md)；任何 ABI、权限、状态、缓存或 UI 行为变化必须同步更新本文和 README。
 - 插件逻辑留在 `internal/plugin` 与独立插件仓库；不要在 `internal/httpapi` 写 OpenList 特判，也不要让 `internal/balancer` 直接依赖插件运行时。
 - 新增插件能力必须声明明确权限并经过宿主实现；不得给插件开放原始请求、数据库、文件系统或进程环境。
+- 插件 `http_handle` 必须检查 `context.admin` 以保护管理接口；插件页面 iframe 必须跟随宿主亮暗主题且不重复页面主标题。
 - 密钥、token、Cookie、API Key 和签名下载地址不得写入日志、审计详情、访问记录、测试快照或提交。
 - 所有管理表单必须由 Schema 驱动并使用 Element Plus 可视化控件，禁止 JSON 文本框；保留固定侧栏、中文 locale、右侧 Drawer、表格分页和亮暗主题。
 - 提交使用全局 Git 配置和简短单行 Conventional Commits，完成验证后推送远端。

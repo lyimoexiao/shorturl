@@ -68,19 +68,17 @@ func NewHTTPCapability(manifest Manifest, config map[string]any) (*HTTPCapabilit
 		}
 	}
 	for _, fieldKey := range manifest.AllowedHostFields {
-		raw, ok := config[fieldKey].(string)
-		if !ok || strings.TrimSpace(raw) == "" {
-			continue
+		for _, raw := range allowedHostFieldValues(manifest.ConfigFields, config, fieldKey) {
+			parsed, err := url.Parse(raw)
+			if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+				return nil, fmt.Errorf("config field %s must be a valid HTTP base URL", fieldKey)
+			}
+			origin, err := canonicalOrigin(parsed)
+			if err != nil {
+				return nil, fmt.Errorf("config field %s: %w", fieldKey, err)
+			}
+			capability.origins[origin] = struct{}{}
 		}
-		parsed, err := url.Parse(strings.TrimSpace(raw))
-		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-			return nil, fmt.Errorf("config field %s must be a valid HTTP base URL", fieldKey)
-		}
-		origin, err := canonicalOrigin(parsed)
-		if err != nil {
-			return nil, fmt.Errorf("config field %s: %w", fieldKey, err)
-		}
-		capability.origins[origin] = struct{}{}
 	}
 	if manifest.AllowPrivateNetworkField != "" {
 		if value, ok := config[manifest.AllowPrivateNetworkField].(bool); ok {

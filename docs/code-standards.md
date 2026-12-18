@@ -21,8 +21,10 @@
 
 - `cmd/server` 只做依赖装配和启动。
 - `internal/httpapi` 按职责拆文件：认证、短链、目标探测配置、用户、API Key、会话、缓存、统计、设置与插件管理 API；只负责编排参数、权限和响应，不在其中写具体插件特判。
+- `internal/httpapi/plugin_runtime.go` 只编排首页、挑战验证、插件公开/管理 HTTP 转发、插件页面菜单与资源浏览，不包含任何具体插件业务。
 - `internal/store` 负责数据库连接、迁移、初始化和清理，不依赖 HTTP。
-- `internal/plugin` 负责 Manifest 与插件包校验、密钥加解密、宿主 HTTP、Extism/WASM 运行时、解析缓存与插件生命周期；可以依赖 model/store/cache，不依赖 HTTP 层。
+- `internal/linkutil` 负责短码校验、域名/请求 Host 规范化、短链与缓存键生成；必须被 HTTP、插件建链和存储迁移共用，不能各自实现一套域名规则。
+- `internal/plugin` 负责 Manifest 与插件包校验、密钥加解密（含列表嵌套密钥）、宿主 HTTP、页面渲染、请求守卫、挑战验证、资源浏览、插件建链、Extism/WASM 运行时、解析缓存与插件生命周期；可以依赖 model/store/cache，不依赖 HTTP 层。
 - `internal/balancer` 只负责选择目标和健康探测；不直接导入 `internal/plugin`，通过抽象目标和 `TargetURLResolver` 回调解析插件探测地址；不要在其中读写数据库。
 - `internal/cache` 只负责 TTL 缓存和统计；调用方负责缓存键与失效。
 - `internal/settings` 只定义运行时设置 key、默认值、范围/枚举校验和解析；不依赖 HTTP 或存储层。
@@ -55,7 +57,12 @@
 - 公开跳转 `GET /{code}` 不走后台 API 认证；后台接口使用 `requireAuth` 和管理员检查。
 - 不信任客户端传入的角色、owner、用户 ID 或审计字段。
 - 插件管理 API 仅管理员可用；`GET /api/plugins/available` 对已登录用户开放，成员只能看到已启用且 `member_usable = true` 的插件。创建/更新短链时必须在服务端再次校验插件启用状态、配置完整性、成员可用权限和目标字段 Schema，不能只靠前端隐藏。
+- 短链 `domain` 字段必须经 `linkutil.NormalizeDomain` 规范化并保留非默认端口；`(domain, code)` 为唯一约束。启用 `domain.registry` 插件时，服务端必须校验绑定域名在插件的 `domains` 列表中；未启用时允许任意合法域名。
+- 插件公开 HTTP（`/__shorturl/plugins/{id}/*`）与管理 HTTP（`/__shorturl/admin/plugins/{id}/*`）必须严格分离：管理路由走 `requireAuth` 并校验管理员角色，转发上下文中的 `admin` 字段供插件判断。带有管理页面的插件若不需要公开访问，必须在 `http_handle` 中拒绝 `admin=false` 的请求。
+- 根路径 `/` 只通过 `page.render` 的 `home` 页面渲染，未命中时返回 404，禁止重定向到 `/admin/`。
 - 插件包上传限制请求体为 32 MiB 加 1 MiB 开销；ZIP 最大 32 MiB、最多 32 个非目录条目，只允许顶层文件，拒绝路径穿越、反斜杠和重复条目；Manifest 最大 512 KiB，WASM 最大 24 MiB，入口必须符合 WASM magic 与可选 SHA-256。
+- 插件通过 `links.write` 宿主函数 `shorturl_create_link` 创建短链时，宿主必须再次校验链接写入权限、插件启用状态、目标 URL、短码、域名注册、缓存 TTL 范围和唯一冲突；管理路由携带的审计操作者只能由宿主上下文传递，不能通过插件 HTTP 请求字段注入。
+- 挑战通过 Cookie 必须由宿主 HMAC 签名并绑定插件 ID、配置修订号与过期时间；有效期限制在 1 分钟到 24 小时，配置修订变化后自动失效。
 
 ### 2.4 安全
 
@@ -74,13 +81,14 @@
 - 插件配置更新时密钥字段留空表示保持当前值；已配置的非必填密钥允许显式清除；已配置的必填密钥不要求重复输入。服务端只接受 Manifest 声明的字段，拒绝未知字段和把非密钥字段当密钥清除。
 - 插件出站请求必须通过 `shorturl_http` 宿主能力：只允许 `GET`、`POST`、`HEAD`，受 Manifest 的 `allowed_hosts` / `allowed_host_fields` 约束；连接前解析并校验目标 IP，默认拒绝 loopback、私网、CGNAT、组播、未指定和特殊用途地址，只有显式开启内网配置字段时才允许受信私网/loopback，link-local 与云元数据地址始终拒绝；不跟随重定向、不转发 Cookie、不读取 `Set-Cookie`，并受请求体、响应体、请求头数量和单次超时限制。
 - 插件返回的 `target_url` 必须由宿主再次校验为 `http`/`https`、有 Host、无凭据；访问记录对 query 值统一脱敏为 `***`，上游错误不得原样返回给访问者，公开跳转统一返回 503 通用文案。
+- 插件返回的 HTML 页面、JSON 响应和资源浏览结果在转发前必须校验大小上限、UTF-8、Content-Type 白名单，并对已知密钥做脱敏；插件不得获得浏览器 Cookie、Authorization、原始请求体或进程环境。
 
 ### 2.5 审计与副作用
 
 - 所有有业务影响的管理操作都应调用 `s.audit`，记录实际操作者、动作、资源类型、资源 ID、IP 和必要详情。
 - 短链创建、更新、删除后必须同步：
-  - 失效 `link:<code>` 缓存（改短码时旧短码和新短码都要失效）。
-  - 重置 balancer 中对应短码的计数和健康状态。
+  - 失效 `link:<code>` / `link:<domain>:<code>` 与域名未命中缓存 `linkmiss:<domain>:<code>`（改短码或域名时旧值和新值都要失效）。
+  - 重置 balancer 中对应 `(domain, code)` 的计数和健康状态。
 - 插件安装、升级、配置更新、启用、停用、测试、清缓存和删除都必须写审计；配置审计只记录变更字段名、清除密钥字段名和 `member_usable`，不记录字段值或密钥；测试审计只记录脱敏后的步骤结果。
 - 插件配置变更、升级、停用、清缓存和删除后必须关闭对应插件运行时并删除该插件的 `target:resolve:` 缓存；启用前必须校验配置并成功加载运行时；上述管理操作均重置 balancer 状态。
 - 短链更新/删除时清理插件解析缓存；全局清缓存必须同时清空短链缓存、插件解析缓存、所有插件运行时和 balancer 健康状态。
@@ -97,6 +105,7 @@
 - 修改并发逻辑后运行 `go test -race ./...`。
 - 缓存 TTL 和容量行为明确；`Clear` 后统计计数重置符合管理页面预期。
 - 短链缓存默认 TTL 读取 `cache_ttl_seconds`，单链 `cache_ttl_seconds > 0` 时优先；进程内缓存按 `cache_max_entries` 限制容量（0 表示不限），超限时先清理过期条目，再按 LRU 淘汰最久未使用条目并累计 `evictions`。
+- 短链解析必须先查 `link:<domain>:<code>`，未命中再查 `linkmiss:<domain>:<code>` 与数据库中的域名短链，最后回退通用短链 `link:<code>`；不能用通用缓存跳过域名短链查询。创建/更新/删除域名短链时必须同时清除对应 `linkmiss` 负缓存，避免新域名短链被旧回退缓存遮蔽。
 - 修改缓存容量、默认 TTL、探测超时、默认探测间隔、默认状态码或清理周期后，必须立即在运行时生效；清理任务使用 `NotifyCleanupScheduleChanged` 重新计时，探测配置变更必须重置健康状态。
 - 大表列表使用数据库分页（`Count` + 排序 + `Limit`/`Offset`），只对当前页记录做批量补充信息；成员日志和统计使用 SQL 子查询按 `owner_id` 过滤，不先 `Pluck` 全部短链 ID；访问记录使用 `(link_id, id)` 复合索引支持按短链过滤和倒序分页。
 - 访问日志筛选优先复用 `code`、`created_at` 与 `(link_id, id)` 索引；审计日志筛选优先复用 `user_id`、`created_at` 与主键倒序分页；不要为 IP、User-Agent、Referer、资源 ID 的包含匹配随意新增写入放大索引。
@@ -178,7 +187,7 @@
 - 动态目标列表使用 `el-row` / `el-col`、`el-space` 和图标按钮，保持标签对齐。
 - 数字输入使用 `el-input-number`，不要用自由文本让用户输入非法权重或间隔。
 - 单链缓存 TTL 使用 `el-input-number`（0–86400 秒），并在控件旁使用 `el-text` 说明 0 表示跟随系统默认；不得使用自由文本或让用户输入 JSON。
-- 插件配置与短链插件目标字段必须由 Manifest 的 `config_fields` / `target_fields` Schema 驱动：使用 `PluginFieldControl.vue` 映射 `el-input`、`el-input-number`、`el-switch`、`el-select`，校验规则由 `pluginFields.ts` 生成，禁止 JSON 文本框，也不在前端硬编码 OpenList 字段。
+- 插件配置与短链插件目标字段必须由 Manifest 的 `config_fields` / `target_fields` Schema 驱动：使用 `PluginFieldControl.vue` 映射 `el-input`、`el-input-number`、`el-switch`、`el-select`；`type: "list"` 使用 `PluginListField.vue`（`el-card` + `el-tag` + 图标按钮）可视化增删和上下移动条目，嵌套密钥按“列表字段.条目标识.子字段”路径显示已配置状态并支持清除。校验规则由 `pluginFields.ts` 生成，禁止 JSON 文本框，也不在前端硬编码任何具体插件字段。
 - 插件密钥字段保存后不回显，初始输入为空；已配置状态用 `el-tag` 展示，已配置的非必填密钥可勾选清除。必填且已配置的密钥不要求重复输入；保存时留空保持原值，只有用户输入新值才更新。
 - 表单校验错误通过 `el-form-item` 呈现；业务级冲突可用 `ElMessage.warning`。
 
@@ -268,8 +277,11 @@
 
 - 路由 `/admin/plugins` 使用动态 `import()` 懒加载，只在管理员菜单显示；非管理员访问按权限重定向。
 - 页面列表展示插件名称、ID、版本、权限、状态、启用开关和最近测试时间，支持刷新、分页、安装、升级、配置、测试、清缓存和删除。
+- 插件页面能力：`GET /api/plugins/pages` 返回已启用插件声明且 `menu: true` 的管理页；`AdminLayout.vue` 动态渲染侧栏菜单项，点击后进入懒加载路由 `/admin/plugin-pages/:pluginId/:pageKey`，由 `PluginPageView.vue` 在主内容区通过 iframe 渲染 `frame_url`。宿主页面标题由 `.page-heading` 显示，iframe 内不得重复同名大标题。
+- 插件 iframe 必须跟随宿主亮暗主题：`PluginPageView.vue` 在 `frame_url` 附加 `theme=light|dark` 并通过 `postMessage` 同步主题变化；官方插件页面监听 `shorturl:theme` 消息并切换 `data-theme`，同时支持 `prefers-color-scheme`。
 - 插件安装后默认禁用；必须完成配置并通过加载校验后才能启用。启用前展示权限清单并让管理员确认；升级后若权限、主机限制或密钥字段定义变化，必须重新确认启用。
 - 插件配置 Drawer 由 `config_fields` 生成 `el-form`，密钥不回显且显示“已配置/未配置”；`member_usable` 开关明确说明普通成员是否可使用。测试弹窗展示 `test_connection` 的步骤、状态、耗时和脱敏说明。
+- OpenList Explorer 使用 `PluginExplorerDialog.vue`（`el-dialog` + `el-table` + `TablePagination`），通过 `POST /api/plugins/{id}/browse` 浏览 `resource.browse` 插件暴露的实例与目录，支持单文件选择和多选追加为多目标，不在短链表单中手写实例列表。
 - 删除仅允许已禁用且未被短链引用的插件；服务端必须再次返回明确冲突错误，前端用 `ElMessage` 展示。清除插件缓存后关闭该插件运行时并清理解析缓存，页面反馈清除数量。
 - 任何插件错误都用 `ElMessage` 或表单校验展示，不把原始上游响应、JSON 配置或密钥渲染到表格单元格。
 
@@ -288,7 +300,7 @@
   - `vendor-axios`
   - 其他 `vendor`
 - 不要把构建产物 `web/dist` 或依赖目录提交到 Git。
-- 主仓库保持 Go 1.23；官方 OpenList 插件模块使用 Go 1.24 以支持 `//go:wasmexport`，构建插件时需要 Go 1.24 或更高版本。插件仓库的 `plugin.wasm`、`dist/` 和 `*.zip` 不提交 Git。
+- 主仓库保持 Go 1.23；官方插件模块使用 Go 1.24 以支持 `//go:wasmexport`，构建插件时需要 Go 1.24 或更高版本。插件仓库的 `plugin.wasm`、`dist/` 和 `*.zip` 不提交 Git。
 - Docker 镜像构建使用 `Dockerfile` 多阶段合并 GeoLite2-City、GeoCN 与 GeoLite2-ASN 数据并输出单库；CI 与发布分别由 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 负责。发布 tag 使用 `v*`（首个版本 `v0.0.1`），推送 GHCR 镜像与 GitHub Release 压缩包；合并后的 GeoIP 数据只进入 Docker 镜像。
 
 ## 6. Git、许可证与推送
@@ -339,16 +351,16 @@ pnpm run lint
 pnpm run build
 ```
 
-修改插件宿主或官方插件时，还要在插件仓库运行：
+修改插件宿主或官方插件时，还要在插件仓库对相关插件运行逻辑测试、WASM 构建与 ZIP 打包：
 
 ```bash
-cd <shorturl-plugins>/plugins/openlist
-go test ./internal/openlist
+cd <shorturl-plugins>/plugins/<plugin-id>
+go test ./internal/...
 ./scripts/build.sh
 ./scripts/package.sh
 ```
 
-并使用临时 `DATA_DIR`、临时插件 ZIP 和本地假 OpenList 服务做端到端验证，至少覆盖：安装、配置密钥不回显、连接测试、启用、302 跳转 `raw_url`、解析缓存复用、401 自动重登重试、相对地址保留部署前缀、目录/空地址/非法 URL/上游失败、主备探测切换、自定义正常状态码、禁用/删除保护、审计操作者和访问日志脱敏。
+并使用临时 `DATA_DIR`、临时插件 ZIP 和本地假服务做端到端验证，至少覆盖：安装、配置密钥不回显、连接测试、启用、302 跳转 `raw_url`、解析缓存复用、401 自动重登重试、相对地址保留部署前缀、目录/空地址/非法 URL/上游失败、多实例与 Explorer 浏览、主备探测切换、自定义正常状态码、禁用/删除保护、审计操作者和访问日志脱敏；以及自定义页面/挑战/中间页/公共短链/多域名插件与 iframe 页面主题。
 
 修改 UI 时增加实际浏览器验证：
 
@@ -371,6 +383,9 @@ go test ./internal/openlist
 - [ ] 插件管理仅管理员可操作，成员可用由服务端校验，插件解析失败返回通用 503。
 - [ ] 插件密钥加密保存且不回显，配置变更、升级、启停、清缓存和删除同步失效运行时、解析缓存与 balancer 状态。
 - [ ] 插件出站 HTTP 经过域名白名单、SSRF 防护、无重定向和大小/超时限制；解析结果 URL 和访问日志已校验/脱敏。
+- [ ] 短链域名按 `(domain, code)` 唯一并保留非默认端口；解析先域名后通用回退，域名负缓存与短链缓存失效同步，绑定域名创建经 `domain.registry` 校验。
+- [ ] 首页 `/`、403/404/503 插件页面、挑战验证 Cookie、插件公开/管理 HTTP 与 `links.write` 创建短链均经过宿主校验和脱敏；仅管理员路由不得暴露给公开插件路由。
+- [ ] 插件 `admin_pages` 菜单、iframe 主题同步、`list` 字段与嵌套密钥表单、资源浏览 Explorer 均按 Element Plus 规范实现，不重复页面主标题。
 - [ ] 审计记录包含实际操作者和必要详情。
 - [ ] 缓存失效和 balancer 状态重置与写入操作同步。
 - [ ] 系统设置经过范围校验并立即刷新运行时、缓存容量/TTL、清理周期和探测健康状态；单链缓存 TTL 在编辑与快速启停时不丢失。
@@ -388,6 +403,6 @@ go test ./internal/openlist
 - [ ] 亮暗主题、侧栏底部切换按钮和图表配色正常。
 - [ ] 没有滥用 `ElAlert`，没有原生弹窗。
 - [ ] `pnpm run lint`、`pnpm run build`、必要的 Go 检查（含 `go test -race ./...`）通过。
-- [ ] 官方 OpenList 插件单测、WASM 构建和 ZIP 打包通过。
+- [ ] 六个官方插件（OpenList、自定义页面、验证挑战、中间页、公共短链、多域名短链）单测、WASM 构建和 ZIP 打包通过。
 - [ ] 文档、README 与当前实现一致。
 - [ ] 提交只含预期文件，使用全局 Git 配置，提交信息为简短单行 Conventional Commit。

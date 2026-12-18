@@ -129,3 +129,118 @@ func TestValidateConfigValuesAndStringConfig(t *testing.T) {
 		t.Fatal("expected target pattern mismatch")
 	}
 }
+
+func intPointer(value int) *int {
+	return &value
+}
+
+func listTestManifest() Manifest {
+	return Manifest{
+		ManifestVersion:          ManifestVersion,
+		ID:                       "test.list",
+		Name:                     "List Plugin",
+		Version:                  "1.0.0",
+		APIVersion:               APIVersion,
+		Runtime:                  "wasm",
+		Entrypoint:               "plugin.wasm",
+		Extensions:               []string{"target.resolve", "http.handle", "domain.registry"},
+		Permissions:              []string{"http.request", "secrets.read", "links.write"},
+		AllowedHostFields:        []string{"instances.base_url"},
+		AllowPrivateNetworkField: "allow_private_networks",
+		ConfigFields: []Field{
+			{
+				Key:          "instances",
+				Label:        "Instances",
+				Type:         "list",
+				Required:     true,
+				MinItems:     intPointer(1),
+				MaxItems:     intPointer(4),
+				ItemKeyField: "id",
+				ItemFields: []Field{
+					{Key: "id", Label: "ID", Type: "string", Required: true, Pattern: `^[a-z0-9.-]+$`},
+					{Key: "base_url", Label: "Base URL", Type: "string", Format: "uri", Required: true},
+					{Key: "password", Label: "password", Type: "string", Secret: true, Required: true},
+				},
+			},
+			{
+				Key:          "domains",
+				Label:        "Domains",
+				Type:         "list",
+				Required:     true,
+				MinItems:     intPointer(1),
+				ItemKeyField: "domain",
+				ItemFields: []Field{
+					{Key: "domain", Label: "Domain", Type: "string", Required: true},
+				},
+			},
+			{Key: "allow_private_networks", Label: "Allow private networks", Type: "boolean", Default: false},
+		},
+		TargetFields: []Field{
+			{Key: "path", Label: "Path", Type: "string", Required: true, Pattern: `^/.*`},
+		},
+		AdminPages: []AdminPage{
+			{Key: "overview", Title: "Overview", Route: "/", Menu: true},
+		},
+		Limits: Limits{TimeoutMS: 2000, MemoryMB: 64},
+	}
+}
+
+func TestNormalizeManifestSupportsListFieldsAndNewExtensions(t *testing.T) {
+	manifest := listTestManifest()
+	if err := NormalizeManifest(&manifest); err != nil {
+		t.Fatalf("NormalizeManifest returned error: %v", err)
+	}
+	if !manifest.HasExtension("http.handle") || !manifest.HasExtension("domain.registry") {
+		t.Fatalf("extensions were not preserved: %#v", manifest.Extensions)
+	}
+	if len(manifest.AdminPages) != 1 || manifest.AdminPages[0].Route != "/" {
+		t.Fatalf("unexpected admin pages: %#v", manifest.AdminPages)
+	}
+	if len(manifest.SecretFields) != 0 {
+		t.Fatalf("nested secret fields should not be listed as static secret paths: %#v", manifest.SecretFields)
+	}
+}
+
+func TestNormalizeManifestEnforcesExtensionContracts(t *testing.T) {
+	withoutHandler := listTestManifest()
+	withoutHandler.Extensions = []string{"target.resolve", "domain.registry"}
+	if err := NormalizeManifest(&withoutHandler); err == nil || !strings.Contains(err.Error(), "admin_pages") {
+		t.Fatalf("expected admin_pages to require http.handle, got %v", err)
+	}
+
+	withoutDomains := listTestManifest()
+	withoutDomains.ConfigFields = withoutDomains.ConfigFields[:1]
+	if err := NormalizeManifest(&withoutDomains); err == nil || !strings.Contains(err.Error(), "domain.registry") {
+		t.Fatalf("expected domain.registry to require domains list, got %v", err)
+	}
+
+	challengeWithoutGuard := validTestManifest()
+	challengeWithoutGuard.Extensions = []string{"target.resolve", "challenge.verify"}
+	challengeWithoutGuard.Permissions = append(challengeWithoutGuard.Permissions, "request.read")
+	if err := NormalizeManifest(&challengeWithoutGuard); err == nil || !strings.Contains(err.Error(), "challenge.verify") {
+		t.Fatalf("expected challenge.verify to require request.guard, got %v", err)
+	}
+
+	badHost := validTestManifest()
+	badHost.Permissions = []string{"http.request", "secrets.read"}
+	badHost.AllowedHosts = []string{"https://example.com/path"}
+	if err := NormalizeManifest(&badHost); err == nil {
+		t.Fatal("expected allowed_hosts with path to be rejected")
+	}
+}
+
+func TestValidateConfigAllowsEmptyOptionalScalars(t *testing.T) {
+	manifest := validTestManifest()
+	manifest.ConfigFields = append(manifest.ConfigFields,
+		Field{Key: "optional_text", Label: "Optional text", Type: "string"},
+		Field{Key: "optional_select", Label: "Optional select", Type: "select", Options: []FieldOption{{Label: "A", Value: "a"}}},
+	)
+	config := ApplyDefaults(manifest.ConfigFields, map[string]any{})
+	config["base_url"] = "https://example.com"
+	config["username"] = "member"
+	config["optional_text"] = ""
+	config["optional_select"] = ""
+	if err := ValidateConfigValues(manifest.ConfigFields, config, map[string]bool{"password": true}); err != nil {
+		t.Fatalf("expected empty optional scalars to pass validation, got %v", err)
+	}
+}

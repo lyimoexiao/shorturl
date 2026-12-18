@@ -19,7 +19,8 @@ export const router = createRouter({
         { path: 'plugins', name: 'plugins', component: () => import('../components/PluginsView.vue'), meta: { admin: true } },
         { path: 'audit', name: 'audit', component: () => import('../components/LogsView.vue'), props: { kind: 'audit' }, meta: { admin: true } },
         { path: 'cache', name: 'cache', component: () => import('../components/CacheView.vue'), meta: { admin: true } },
-        { path: 'settings', name: 'settings', component: () => import('../components/SettingsView.vue'), meta: { admin: true } }
+        { path: 'settings', name: 'settings', component: () => import('../components/SettingsView.vue'), meta: { admin: true } },
+        { path: 'plugin-pages/:pluginId/:pageKey', name: 'plugin-page', component: () => import('../components/PluginPageView.vue'), meta: { admin: true } }
       ]
     },
     { path: '/:pathMatch(.*)*', redirect: '/login' }

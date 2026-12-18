@@ -3,7 +3,7 @@ import { ArrowDown, Delete, Refresh, Setting, UploadFilled } from '@element-plus
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules, type UploadFile, type UploadUserFile } from 'element-plus'
 import { api, type PluginTestResult, type PluginView } from '../api'
-import { buildPluginFieldModel, buildPluginFieldPayload, buildPluginFieldRules, type PluginFormValue } from '../pluginFields'
+import { buildPluginFieldModel, buildPluginFieldPayload, buildPluginFieldRules, listSecretPaths, type PluginFormValue } from '../pluginFields'
 import PluginFieldControl from './PluginFieldControl.vue'
 import TablePagination from './TablePagination.vue'
 
@@ -42,7 +42,7 @@ const configRules = computed<FormRules>(() => {
   const result: FormRules = {}
   for (const field of configFields.value)
     result[field.key] = buildPluginFieldRules(field, {
-      secretConfigured: Boolean(configPlugin.value?.secret_configured[field.key])
+      configuredSecrets: configPlugin.value?.secret_configured
     })
   return result
 })
@@ -51,7 +51,8 @@ const permissionLabels: Record<string, string> = {
   'http.request': '受限 HTTP 出站请求',
   'secrets.read': '读取插件密钥',
   'kv.readwrite': '插件实例 KV 读写',
-  'request.read': '读取白名单请求上下文'
+  'request.read': '读取白名单请求上下文',
+  'links.write': '通过宿主创建短链'
 }
 
 watch(() => plugins.value.length, () => { currentPage.value = 1 })
@@ -204,11 +205,14 @@ function openConfig(plugin: PluginView) {
     delete configForm[key]
   for (const key of Object.keys(clearSecrets))
     delete clearSecrets[key]
-  Object.assign(configForm, buildPluginFieldModel(plugin.config_fields, plugin.config), {
+  const model = buildPluginFieldModel(plugin.config_fields, plugin.config)
+  Object.assign(configForm, model, {
     member_usable: plugin.member_usable
   })
-  for (const field of plugin.config_fields)
-    clearSecrets[field.key] = false
+  for (const path of Object.keys(plugin.secret_configured))
+    clearSecrets[path] = false
+  for (const path of listSecretPaths(plugin.config_fields, model))
+    clearSecrets[path] = false
   configVisible.value = true
   nextTick(() => configFormRef.value?.clearValidate())
 }
@@ -229,23 +233,27 @@ async function saveConfig() {
   for (const field of plugin.config_fields)
     values[field.key] = configForm[field.key]
   const config = buildPluginFieldPayload(plugin.config_fields, values)
-  const clearSecretFields: string[] = []
+  const clearSecretSet = new Set<string>()
   for (const field of plugin.config_fields) {
     if (!field.secret) continue
     if (clearSecrets[field.key]) {
-      clearSecretFields.push(field.key)
+      clearSecretSet.add(field.key)
       continue
     }
     const value = configForm[field.key]
     if (typeof value === 'string' && value.trim() !== '')
       config[field.key] = value
   }
+  for (const path of listSecretPaths(plugin.config_fields, values)) {
+    if (clearSecrets[path] && plugin.secret_configured[path])
+      clearSecretSet.add(path)
+  }
   configSaving.value = true
   try {
     const response = await api.put<PluginView>(`/plugins/${encodeURIComponent(plugin.id)}/config`, {
       config,
       member_usable: Boolean(configForm.member_usable),
-      clear_secret_fields: clearSecretFields
+      clear_secret_fields: Array.from(clearSecretSet)
     })
     replacePlugin(response.data)
     configVisible.value = false
@@ -489,6 +497,9 @@ loadPlugins()
                 :field="field"
                 :disabled="Boolean(field.secret && clearSecrets[field.key])"
                 :placeholder="field.secret ? secretPlaceholder(configPlugin, field.key, field.label) : undefined"
+                :configured-secrets="configPlugin.secret_configured"
+                :clear-secrets="clearSecrets"
+                @update:clear-secret="(path, value) => clearSecrets[path] = value"
               />
               <el-text v-if="field.description" type="info" size="small">{{ field.description }}</el-text>
               <el-checkbox v-if="field.secret && configPlugin.secret_configured[field.key] && !field.required" v-model="clearSecrets[field.key]" class="plugin-secret-clear">清除已保存值</el-checkbox>

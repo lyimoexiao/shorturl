@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/glebarez/sqlite"
@@ -39,6 +40,9 @@ func (s *Store) MigrateWithDefaults(overrides map[string]string) error {
 	if err := s.DB.AutoMigrate(&model.User{}, &model.Session{}, &model.Link{}, &model.APIKey{}, &model.AuditLog{}, &model.AccessLog{}, &model.Setting{}, &model.Plugin{}, &model.PluginSecret{}); err != nil {
 		return err
 	}
+	if err := s.normalizeLinkIndexes(); err != nil {
+		return err
+	}
 	defaults := settings.Defaults()
 	for key, value := range overrides {
 		if _, known := defaults[key]; known && value != "" {
@@ -50,6 +54,25 @@ func (s *Store) MigrateWithDefaults(overrides map[string]string) error {
 		if err := s.DB.Where("key = ?", setting.Key).FirstOrCreate(&setting).Error; err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (s *Store) normalizeLinkIndexes() error {
+	var existingSQL string
+	if err := s.DB.Raw("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_links_code'").Scan(&existingSQL).Error; err != nil {
+		return err
+	}
+	if strings.Contains(strings.ToUpper(existingSQL), "UNIQUE") {
+		if err := s.DB.Exec("DROP INDEX IF EXISTS idx_links_code").Error; err != nil {
+			return err
+		}
+	}
+	if err := s.DB.Exec("CREATE INDEX IF NOT EXISTS idx_links_code ON links(code)").Error; err != nil {
+		return err
+	}
+	if err := s.DB.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_links_domain_code ON links(domain, code)").Error; err != nil {
+		return err
 	}
 	return nil
 }

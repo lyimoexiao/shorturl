@@ -113,7 +113,14 @@ async function remove(link: Link) {
     <el-card shadow="never">
       <template #header><div class="card-header"><el-text type="info" size="small">支持多目标负载均衡、主备探测及 GeoIP、UA、Referer 规则</el-text><el-button type="primary" @click="openCreate">新建短链</el-button></div></template>
       <el-table :data="pagedLinks" v-loading="admin.loading" stripe>
-        <el-table-column prop="code" label="短码" width="130"><template #default="scope"><el-link :href="scope.row.short_url" target="_blank" type="primary">{{ scope.row.code }}</el-link></template></el-table-column>
+        <el-table-column label="短码" width="170">
+          <template #default="scope">
+            <el-space :size="6" wrap>
+              <el-link :href="scope.row.short_url" target="_blank" type="primary">{{ scope.row.code }}</el-link>
+              <el-tag v-if="scope.row.domain" size="small" type="info" effect="plain">{{ scope.row.domain }}</el-tag>
+            </el-space>
+          </template>
+        </el-table-column>
         <el-table-column label="主目标地址" min-width="260" show-overflow-tooltip><template #default="scope">{{ primaryTargetSummary(scope.row) }}</template></el-table-column>
         <el-table-column label="分发" width="140"><template #default="scope"><el-tag v-if="scope.row.routing_mode === 'round_robin'" size="small" type="success" effect="plain">{{ scope.row.probe_enabled ? '负载均衡探测' : '负载均衡' }} ×{{ scope.row.targets.length }}</el-tag><el-tag v-else-if="scope.row.routing_mode === 'failover'" size="small" type="warning" effect="plain">主备探测 ×{{ scope.row.targets.length }}</el-tag><el-tag v-else size="small" effect="plain">单目标</el-tag></template></el-table-column>
         <el-table-column label="规则" width="90"><template #default="scope"><el-tag size="small" effect="plain">{{ scope.row.rules.length }} 条</el-tag></template></el-table-column>

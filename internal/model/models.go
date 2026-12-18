@@ -23,7 +23,8 @@ type Session struct {
 
 type Link struct {
 	ID                   uint       `gorm:"primaryKey" json:"id"`
-	Code                 string     `gorm:"uniqueIndex;size:64;not null" json:"code"`
+	Code                 string     `gorm:"size:64;not null;index:idx_links_code;uniqueIndex:idx_links_domain_code,priority:2" json:"code"`
+	Domain               string     `gorm:"size:253;not null;default:'';index;uniqueIndex:idx_links_domain_code,priority:1" json:"domain"`
 	DestinationURL       string     `gorm:"not null" json:"destination_url"`
 	RoutingMode          string     `gorm:"size:32;not null;default:single" json:"routing_mode"`
 	TargetsJSON          string     `gorm:"type:text" json:"-"`
@@ -32,7 +33,7 @@ type Link struct {
 	ProbeStatusCodesJSON string     `gorm:"type:text" json:"-"`
 	CacheTTLSeconds      int        `gorm:"not null;default:0" json:"cache_ttl_seconds"`
 	OwnerID              uint       `gorm:"index;not null" json:"owner_id"`
-	Active               bool       `gorm:"not null;default:true" json:"active"`
+	Active               bool       `gorm:"not null" json:"active"`
 	CreatedAt            time.Time  `json:"created_at"`
 	ExpiresAt            *time.Time `json:"expires_at,omitempty"`
 	RulesJSON            string     `gorm:"type:text;not null" json:"-"`
@@ -64,6 +65,7 @@ type AccessLog struct {
 	ID          uint      `gorm:"primaryKey;index:idx_access_logs_link_id_id,priority:2" json:"id"`
 	LinkID      uint      `gorm:"index:idx_access_logs_link_id_id,priority:1" json:"link_id"`
 	Code        string    `gorm:"size:64;index;not null" json:"code"`
+	Domain      string    `gorm:"size:253;index" json:"domain,omitempty"`
 	Status      int       `json:"status"`
 	TargetURL   string    `json:"target_url,omitempty"`
 	IP          string    `gorm:"size:64" json:"ip,omitempty"`

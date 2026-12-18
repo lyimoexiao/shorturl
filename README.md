@@ -19,6 +19,10 @@ ShortURL 是一个基于 Go 和 Vue 3 的短链管理系统，默认使用 SQLit
 - 支持受控 WASM 插件安装、升级、配置、测试、启停、缓存清理和卸载
 - 插件密码等项目使用 AES-256-GCM 加密保存，管理接口不回显密钥
 - 支持基于插件的动态跳转目标，将上游解析结果作为跳转地址
+- 支持插件提供的首页 `/`、403、404、503 页面，人机验证挑战，跳转中间页与公共短链创建
+- 支持绑定域名的多域名短链：同一短码在不同域名下可指向不同目标，未命中时回退通用短链
+- 支持插件注册后台管理页面，左侧动态菜单点击后在主内容区以 iframe 渲染并跟随亮暗主题
+- 支持 `list` 配置字段、嵌套密钥与资源浏览 Explorer（浏览上游目录并选择单文件或多文件目标）
 - 支持亮色 / 暗色主题切换并保存偏好
 - 支持操作审计、访问记录和基础统计
 - 支持访问记录按短码、状态码、IP、国家地区、省/直辖市、城市、区县、User-Agent、Referer 和时间范围组合筛选
@@ -38,8 +42,9 @@ internal/cache          进程内 TTL 缓存
 internal/config         环境配置
 internal/geo            合并库与 MaxMind GeoLite2 国家地区、ASN 和运营商查询
 internal/httpapi        HTTP 路由和处理器
+internal/linkutil       短码校验、域名/Host 规范化与缓存键
 internal/model          GORM 数据模型
-internal/plugin         插件 Manifest、包校验、密钥加密、宿主能力、WASM 运行时与生命周期
+internal/plugin         插件 Manifest、包校验、密钥加密、页面/守卫/挑战/浏览/建链宿主能力、WASM 运行时与生命周期
 internal/store          SQLite、迁移和清理任务
 web/src/components      Element Plus 页面组件
 web/src/router          Vue Router 路由与权限守卫
@@ -57,16 +62,17 @@ AGENTS.md               Coding Agent 开发入口
 
 ## 插件目标
 
-插件运行在 Extism WASM 沙箱中，当前 ABI 为 `api_version = "1"`，同步目标解析导出 `target_resolve`，连接测试导出 `test_connection`。插件通过宿主提供的 `shorturl_http` 能力访问 Manifest 声明的受控域名，不直接获得数据库、文件系统、进程环境变量或浏览器 Cookie。
+插件运行在 Extism WASM 沙箱中，当前 ABI 为 `api_version = "1"`，按 Manifest 声明导出 `target_resolve`、`page_render`、`request_guard`、`challenge_verify`、`browse_list`、`http_handle` 与 `test_connection`。插件通过宿主提供的 `shorturl_http` 能力访问 Manifest 声明的受控域名，通过 `shorturl_create_link` 在获得 `links.write` 权限后创建短链，不直接获得数据库、文件系统、进程环境变量或浏览器 Cookie。
 
 在管理后台 `/admin/plugins` 上传兼容 ABI 的插件 ZIP 后：
 
 1. 在“插件管理”中按插件 Manifest 配置连接参数、密钥、请求超时和解析缓存 TTL。
 2. 如果上游服务部署在本机或受信内网，仅对明确受信的插件开启“允许访问内网地址”；云元数据与 link-local 地址始终被拒绝。
 3. 运行连接测试并启用插件；默认仅管理员可使用，可按插件开启“成员可用”。
-4. 在短链右侧 Drawer 中将目标类型切换为“插件目标”，选择插件并填写插件声明的目标字段。
+4. 在短链右侧 Drawer 中将目标类型切换为“插件目标”，选择插件并填写插件声明的目标字段；支持资源浏览的插件可通过 Explorer 选择文件并追加多个目标。
+5. 插件声明 `admin_pages` 时会自动出现在管理员侧栏，点击后在主内容区 iframe 中打开插件的管理页面。
 
-访问短链时，ShortURL 先执行启停、过期、GeoIP、UA 和 Referer 规则，再解析插件目标，把插件返回的地址经协议和主机校验后作为 302 跳转地址。访问记录只保存脱敏后的目标地址（query 值替换为 `***`），不记录插件密码、token 或签名原文；上游失败时访问者只收到通用 `503`。
+访问短链时，ShortURL 先按当前域名查找短链（未命中回退通用短链），执行启停、过期、GeoIP、UA 和 Referer 规则，再解析插件目标，并通过 `request.guard` 插件链（验证挑战、中间页等）后返回最终地址。访问记录只保存脱敏后的目标地址（query 值替换为 `***`），不记录插件密码、token 或签名原文；上游失败时访问者只收到通用 `503` 或插件配置的错误页面。
 
 插件密钥由宿主加密保存。主密钥优先读取 `SHORTURL_SECRET_KEY`（32 字节，支持十六进制或 Base64），未配置时首次启动在 `DATA_DIR/secret.key` 生成 32 字节随机密钥（文件权限 `0600`）。备份或迁移数据目录时需同时保留该密钥，否则已保存的插件密码无法解密。
 
@@ -105,7 +111,7 @@ cd ..
 go run ./cmd/server
 ```
 
-构建后的前端由 Go 服务从 `/admin/` 提供，短链地址使用 `/{code}`。插件包通过管理后台“插件管理”上传，存放于 `PLUGIN_DIR`。
+构建后的前端由 Go 服务从 `/admin/` 提供，短链地址使用 `/{code}`；根路径 `/` 可由 `page.render` 插件的 `home` 页面接管，未配置时返回 404，不会跳转后台。插件包通过管理后台“插件管理”上传，存放于 `PLUGIN_DIR`。
 
 ## Docker 与 GeoIP 数据
 

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"shorturl/internal/linkutil"
 	"shorturl/internal/model"
 	"shorturl/internal/settings"
 )
@@ -21,6 +22,7 @@ var codePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{2,64}$`)
 type linkResponse struct {
 	ID                   uint                   `json:"id"`
 	Code                 string                 `json:"code"`
+	Domain               string                 `json:"domain"`
 	ShortURL             string                 `json:"short_url"`
 	DestinationURL       string                 `json:"destination_url"`
 	RoutingMode          string                 `json:"routing_mode"`
@@ -54,10 +56,19 @@ func toLinkResponse(link model.Link, serverURL string) linkResponse {
 		destinationURL = link.DestinationURL
 	}
 	routingMode := linkRoutingMode(link, len(targets))
+	shortURL := strings.TrimRight(serverURL, "/") + "/" + link.Code
+	if link.Domain != "" {
+		scheme := "https"
+		if parsed, err := url.Parse(serverURL); err == nil && parsed.Scheme != "" {
+			scheme = parsed.Scheme
+		}
+		shortURL = scheme + "://" + link.Domain + "/" + link.Code
+	}
 	return linkResponse{
 		ID:                   link.ID,
 		Code:                 link.Code,
-		ShortURL:             strings.TrimRight(serverURL, "/") + "/" + link.Code,
+		Domain:               link.Domain,
+		ShortURL:             shortURL,
 		DestinationURL:       destinationURL,
 		RoutingMode:          routingMode,
 		Targets:              targets,
@@ -71,6 +82,18 @@ func toLinkResponse(link model.Link, serverURL string) linkResponse {
 		ExpiresAt:            link.ExpiresAt,
 		Rules:                rules,
 	}
+}
+
+func requestDomain(r *http.Request) string {
+	host := strings.TrimSpace(r.Host)
+	if forwarded := firstForwardedValue(r.Header.Get("X-Forwarded-Host")); forwarded != "" {
+		host = forwarded
+	}
+	scheme := "http"
+	if isSecureRequest(r) {
+		scheme = "https"
+	}
+	return linkutil.NormalizeRequestHost(host, scheme)
 }
 
 func publicBaseURL(r *http.Request, configured string) string {

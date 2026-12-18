@@ -32,6 +32,7 @@ export interface RedirectTarget {
 export interface Link {
   id: number
   code: string
+  domain: string
   short_url: string
   destination_url: string
   routing_mode: RoutingMode
@@ -95,6 +96,7 @@ export interface AccessLog {
   id: number
   link_id: number
   code: string
+  domain?: string
   status: number
   target_url?: string
   ip?: string
@@ -202,10 +204,10 @@ export interface PluginFieldOption {
 export interface PluginField {
   key: string
   label: string
-  type: 'string' | 'number' | 'integer' | 'boolean' | 'select'
+  type: 'string' | 'number' | 'integer' | 'boolean' | 'select' | 'list'
   format?: string
   required?: boolean
-  default?: string | number | boolean | null
+  default?: string | number | boolean | null | Array<Record<string, unknown>>
   description?: string
   placeholder?: string
   min?: number
@@ -214,6 +216,10 @@ export interface PluginField {
   options?: PluginFieldOption[]
   secret?: boolean
   rows?: number
+  item_fields?: PluginField[]
+  item_key_field?: string
+  min_items?: number
+  max_items?: number
 }
 
 export interface PluginLimits {
@@ -255,6 +261,7 @@ export interface AvailablePlugin {
   name: string
   version: string
   description?: string
+  extensions: string[]
   target_fields: PluginField[]
 }
 
@@ -269,4 +276,47 @@ export interface PluginTestResult {
   ok: boolean
   steps: PluginTestStep[]
   tested_at?: string
+}
+
+export interface PluginPage {
+  plugin_id: string
+  plugin_name: string
+  key: string
+  title: string
+  route: string
+  menu: boolean
+  description?: string
+  frame_url: string
+}
+
+export interface BrowseRequest {
+  source?: string
+  path?: string
+  page?: number
+  page_size?: number
+}
+
+export interface BrowseSource {
+  id: string
+  label: string
+}
+
+export interface BrowseEntry {
+  name: string
+  path: string
+  is_dir: boolean
+  selectable: boolean
+  size?: number
+  modified?: string
+}
+
+export interface BrowseResult {
+  sources: BrowseSource[]
+  source: string
+  path: string
+  parent?: string
+  entries: BrowseEntry[]
+  total: number
+  page: number
+  page_size: number
 }

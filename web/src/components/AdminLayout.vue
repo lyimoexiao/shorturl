@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Coin, Connection, DataAnalysis, Key, Link, List, Monitor, Moon, Setting, Sunny, SwitchButton, User } from '@element-plus/icons-vue'
+import { Coin, Connection, DataAnalysis, Grid, Key, Link, List, Monitor, Moon, Setting, Sunny, SwitchButton, User } from '@element-plus/icons-vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
+import { api, type PluginPage } from '../api'
 import { useAdminStore } from '../stores/admin'
 import { useSessionStore } from '../stores/session'
 import { useThemeStore } from '../stores/theme'
@@ -14,10 +15,18 @@ const admin = useAdminStore()
 const theme = useThemeStore()
 const route = useRoute()
 const router = useRouter()
-const activeMenu = computed<MenuKey>(() => (route.name as MenuKey) || 'overview')
+const pluginPages = ref<PluginPage[]>([])
+const activeMenu = computed(() => {
+  if (route.name === 'plugin-page')
+    return `plugin-page|${String(route.params.pluginId || '')}|${String(route.params.pageKey || '')}`
+  return (route.name as string) || 'overview'
+})
 const isAdmin = computed(() => session.user?.role === 'admin')
+const menuPluginPages = computed(() => isAdmin.value ? pluginPages.value.filter(page => page.menu) : [])
+const currentPluginPage = computed(() => pluginPages.value.find(page =>
+  page.plugin_id === String(route.params.pluginId || '') && page.key === String(route.params.pageKey || '')))
 const themeToggleLabel = computed(() => theme.isDark ? '切换至亮色模式' : '切换至暗色模式')
-const menuTitle: Record<MenuKey, string> = {
+const menuTitles: Record<MenuKey, string> = {
   overview: '总览',
   links: '短链管理',
   users: '用户管理',
@@ -29,9 +38,31 @@ const menuTitle: Record<MenuKey, string> = {
   cache: '缓存管理',
   settings: '系统设置'
 }
+const pageHeading = computed(() => {
+  if (route.name === 'plugin-page') return currentPluginPage.value?.title || '插件页面'
+  return menuTitles[activeMenu.value as MenuKey] || ''
+})
 
 function selectMenu(value: string) {
+  if (value.startsWith('plugin-page|')) {
+    const [, pluginId, pageKey] = value.split('|')
+    router.push({ name: 'plugin-page', params: { pluginId, pageKey } })
+    return
+  }
   router.push({ name: value as MenuKey })
+}
+
+async function loadPluginPages() {
+  if (!isAdmin.value) {
+    pluginPages.value = []
+    return
+  }
+  try {
+    const response = await api.get<PluginPage[]>('/plugins/pages')
+    pluginPages.value = response.data
+  } catch {
+    pluginPages.value = []
+  }
 }
 
 async function logout() {
@@ -40,11 +71,16 @@ async function logout() {
 }
 
 onMounted(async () => {
+  void loadPluginPages()
   try {
     await admin.loadAll(Boolean(isAdmin.value))
   } catch {
     ElMessage.error('加载后台数据失败')
   }
+})
+
+watch(() => route.name, () => {
+  void loadPluginPages()
 })
 </script>
 
@@ -71,6 +107,14 @@ onMounted(async () => {
             <el-menu-item index="audit"><el-icon><List /></el-icon><span>操作审计</span></el-menu-item>
             <el-menu-item index="cache"><el-icon><Coin /></el-icon><span>缓存管理</span></el-menu-item>
             <el-menu-item index="settings"><el-icon><Setting /></el-icon><span>系统设置</span></el-menu-item>
+            <el-menu-item
+              v-for="page in menuPluginPages"
+              :key="page.frame_url"
+              :index="`plugin-page|${page.plugin_id}|${page.key}`"
+              :title="page.plugin_name"
+            >
+              <el-icon><Grid /></el-icon><span>{{ page.title }}</span>
+            </el-menu-item>
           </template>
         </el-menu>
       </el-scrollbar>
@@ -107,7 +151,7 @@ onMounted(async () => {
           <div class="admin-main-content">
             <div class="page-container">
               <div class="page-heading">
-                <h1>{{ menuTitle[activeMenu] }}</h1>
+                <h1>{{ pageHeading }}</h1>
               </div>
               <RouterView />
             </div>

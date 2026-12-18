@@ -25,6 +25,9 @@ const (
 	maxFieldDescription = 2000
 	maxFieldPlaceholder = 200
 	maxFieldPattern     = 512
+	maxListFields       = 32
+	maxListItems        = 32
+	maxAdminPages       = 8
 )
 
 var (
@@ -41,20 +44,24 @@ type FieldOption struct {
 }
 
 type Field struct {
-	Key         string        `json:"key"`
-	Label       string        `json:"label"`
-	Type        string        `json:"type"`
-	Format      string        `json:"format,omitempty"`
-	Required    bool          `json:"required,omitempty"`
-	Default     any           `json:"default,omitempty"`
-	Description string        `json:"description,omitempty"`
-	Placeholder string        `json:"placeholder,omitempty"`
-	Min         *float64      `json:"min,omitempty"`
-	Max         *float64      `json:"max,omitempty"`
-	Pattern     string        `json:"pattern,omitempty"`
-	Options     []FieldOption `json:"options,omitempty"`
-	Secret      bool          `json:"secret,omitempty"`
-	Rows        int           `json:"rows,omitempty"`
+	Key          string        `json:"key"`
+	Label        string        `json:"label"`
+	Type         string        `json:"type"`
+	Format       string        `json:"format,omitempty"`
+	Required     bool          `json:"required,omitempty"`
+	Default      any           `json:"default,omitempty"`
+	Description  string        `json:"description,omitempty"`
+	Placeholder  string        `json:"placeholder,omitempty"`
+	Min          *float64      `json:"min,omitempty"`
+	Max          *float64      `json:"max,omitempty"`
+	Pattern      string        `json:"pattern,omitempty"`
+	Options      []FieldOption `json:"options,omitempty"`
+	Secret       bool          `json:"secret,omitempty"`
+	Rows         int           `json:"rows,omitempty"`
+	ItemFields   []Field       `json:"item_fields,omitempty"`
+	ItemKeyField string        `json:"item_key_field,omitempty"`
+	MinItems     *int          `json:"min_items,omitempty"`
+	MaxItems     *int          `json:"max_items,omitempty"`
 }
 
 type Limits struct {
@@ -64,25 +71,34 @@ type Limits struct {
 	MaxVarBytes          int64  `json:"max_var_bytes,omitempty"`
 }
 
+type AdminPage struct {
+	Key         string `json:"key"`
+	Title       string `json:"title"`
+	Route       string `json:"route"`
+	Menu        bool   `json:"menu,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
 type Manifest struct {
-	ManifestVersion          int      `json:"manifest_version"`
-	ID                       string   `json:"id"`
-	Name                     string   `json:"name"`
-	Version                  string   `json:"version"`
-	APIVersion               string   `json:"api_version"`
-	Description              string   `json:"description,omitempty"`
-	Runtime                  string   `json:"runtime"`
-	Entrypoint               string   `json:"entrypoint"`
-	EntrypointSHA256         string   `json:"entrypoint_sha256,omitempty"`
-	Extensions               []string `json:"extensions"`
-	Permissions              []string `json:"permissions"`
-	AllowedHosts             []string `json:"allowed_hosts,omitempty"`
-	AllowedHostFields        []string `json:"allowed_host_fields,omitempty"`
-	AllowPrivateNetworkField string   `json:"allow_private_network_field,omitempty"`
-	SecretFields             []string `json:"secret_fields,omitempty"`
-	ConfigFields             []Field  `json:"config_fields"`
-	TargetFields             []Field  `json:"target_fields"`
-	Limits                   Limits   `json:"limits"`
+	ManifestVersion          int         `json:"manifest_version"`
+	ID                       string      `json:"id"`
+	Name                     string      `json:"name"`
+	Version                  string      `json:"version"`
+	APIVersion               string      `json:"api_version"`
+	Description              string      `json:"description,omitempty"`
+	Runtime                  string      `json:"runtime"`
+	Entrypoint               string      `json:"entrypoint"`
+	EntrypointSHA256         string      `json:"entrypoint_sha256,omitempty"`
+	Extensions               []string    `json:"extensions"`
+	Permissions              []string    `json:"permissions"`
+	AllowedHosts             []string    `json:"allowed_hosts,omitempty"`
+	AllowedHostFields        []string    `json:"allowed_host_fields,omitempty"`
+	AllowPrivateNetworkField string      `json:"allow_private_network_field,omitempty"`
+	SecretFields             []string    `json:"secret_fields,omitempty"`
+	ConfigFields             []Field     `json:"config_fields"`
+	TargetFields             []Field     `json:"target_fields"`
+	AdminPages               []AdminPage `json:"admin_pages,omitempty"`
+	Limits                   Limits      `json:"limits"`
 }
 
 func ParseManifest(data []byte) (Manifest, error) {
@@ -175,33 +191,95 @@ func NormalizeManifest(manifest *Manifest) error {
 		return fmt.Errorf("manifest may declare at most %d fields per field group", maxManifestFields)
 	}
 
-	hasTargetResolve := false
+	supportedExtensions := map[string]bool{
+		"target.resolve":   true,
+		"page.render":      true,
+		"request.guard":    true,
+		"challenge.verify": true,
+		"resource.browse":  true,
+		"http.handle":      true,
+		"domain.registry":  true,
+	}
+	extensionSet := make(map[string]bool, len(manifest.Extensions))
 	for _, extension := range manifest.Extensions {
-		if extension != "target.resolve" {
+		if !supportedExtensions[extension] {
 			return fmt.Errorf("unsupported extension %q", extension)
 		}
-		if extension == "target.resolve" {
-			hasTargetResolve = true
-		}
+		extensionSet[extension] = true
 	}
-	if !hasTargetResolve {
-		return fmt.Errorf("plugin must implement target.resolve")
+	if len(extensionSet) == 0 {
+		return fmt.Errorf("plugin must implement at least one supported extension")
+	}
+	if extensionSet["challenge.verify"] && !extensionSet["request.guard"] {
+		return fmt.Errorf("challenge.verify requires request.guard")
 	}
 	for _, permission := range manifest.Permissions {
 		switch permission {
-		case "http.request", "secrets.read", "kv.readwrite", "request.read":
+		case "http.request", "secrets.read", "kv.readwrite", "request.read", "links.write":
 		default:
 			return fmt.Errorf("unsupported permission %q", permission)
 		}
 	}
+	if extensionSet["request.guard"] && !hasString(manifest.Permissions, "request.read") {
+		return fmt.Errorf("request.guard requires the request.read permission")
+	}
 
-	configFieldMap, err := validateFieldDefinitions(manifest.ConfigFields, true)
+	configFieldMap, err := validateFieldDefinitions(manifest.ConfigFields, true, true)
 	if err != nil {
 		return fmt.Errorf("config_fields: %w", err)
 	}
-	targetFieldMap, err := validateFieldDefinitions(manifest.TargetFields, false)
+	targetFieldMap, err := validateFieldDefinitions(manifest.TargetFields, false, true)
 	if err != nil {
 		return fmt.Errorf("target_fields: %w", err)
+	}
+	if extensionSet["domain.registry"] {
+		domainsField, ok := configFieldMap["domains"]
+		if !ok || domainsField.Type != "list" {
+			return fmt.Errorf("domain.registry requires a list config field named domains")
+		}
+		domainKey := ""
+		for _, sub := range domainsField.ItemFields {
+			if sub.Key == "domain" {
+				domainKey = sub.Key
+				if sub.Type != "string" || !sub.Required || sub.Secret {
+					return fmt.Errorf("domain.registry domains.domain must be a required non-secret string field")
+				}
+			}
+		}
+		if domainKey == "" {
+			return fmt.Errorf("domain.registry domains list requires a domain item field")
+		}
+	}
+
+	if len(manifest.AdminPages) > maxAdminPages {
+		return fmt.Errorf("manifest may declare at most %d admin_pages", maxAdminPages)
+	}
+	if len(manifest.AdminPages) > 0 && !extensionSet["http.handle"] {
+		return fmt.Errorf("admin_pages requires the http.handle extension")
+	}
+	seenPageKeys := make(map[string]struct{}, len(manifest.AdminPages))
+	for index := range manifest.AdminPages {
+		page := &manifest.AdminPages[index]
+		page.Key = strings.TrimSpace(page.Key)
+		page.Title = strings.TrimSpace(page.Title)
+		page.Route = strings.TrimSpace(page.Route)
+		page.Description = strings.TrimSpace(page.Description)
+		if !pluginFieldKeyRegex.MatchString(page.Key) {
+			return fmt.Errorf("admin_pages[%d] has an invalid key", index)
+		}
+		if _, exists := seenPageKeys[page.Key]; exists {
+			return fmt.Errorf("duplicate admin page key %q", page.Key)
+		}
+		seenPageKeys[page.Key] = struct{}{}
+		if page.Title == "" || len(page.Title) > 100 {
+			return fmt.Errorf("admin_pages[%d] title is required and must be at most 100 characters", index)
+		}
+		if !validAdminPageRoute(page.Route) {
+			return fmt.Errorf("admin_pages[%d] route must start with / and contain no query, fragment or traversal", index)
+		}
+		if len(page.Description) > maxFieldDescription {
+			return fmt.Errorf("admin_pages[%d] description is too long", index)
+		}
 	}
 
 	secrets := make([]string, 0)
@@ -217,13 +295,12 @@ func NormalizeManifest(manifest *Manifest) error {
 		}
 	}
 	manifest.SecretFields = secrets
-	if len(secrets) > 0 && !hasString(manifest.Permissions, "secrets.read") {
+	if hasAnySecretField(manifest.ConfigFields) && !hasString(manifest.Permissions, "secrets.read") {
 		return fmt.Errorf("secret fields require the secrets.read permission")
 	}
 
 	for _, hostField := range manifest.AllowedHostFields {
-		field, ok := configFieldMap[hostField]
-		if !ok || field.Type != "string" {
+		if !validAllowedHostField(configFieldMap, hostField) {
 			return fmt.Errorf("allowed_host_fields references unknown string field %q", hostField)
 		}
 	}
@@ -243,14 +320,16 @@ func NormalizeManifest(manifest *Manifest) error {
 	}
 	for index, host := range manifest.AllowedHosts {
 		trimmed := strings.TrimSpace(host)
-		if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n/") {
+		if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n") {
 			return fmt.Errorf("allowed_hosts[%d] is invalid", index)
 		}
 		if strings.Contains(trimmed, "://") {
 			parsed, parseErr := url.Parse(trimmed)
-			if parseErr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			if parseErr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || (parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
 				return fmt.Errorf("allowed_hosts[%d] must be a host or http(s) origin", index)
 			}
+		} else if strings.Contains(trimmed, "/") {
+			return fmt.Errorf("allowed_hosts[%d] must be a host or http(s) origin", index)
 		}
 		manifest.AllowedHosts[index] = trimmed
 	}
@@ -258,7 +337,7 @@ func NormalizeManifest(manifest *Manifest) error {
 	return nil
 }
 
-func validateFieldDefinitions(fields []Field, allowSecret bool) (map[string]Field, error) {
+func validateFieldDefinitions(fields []Field, allowSecret, allowList bool) (map[string]Field, error) {
 	result := make(map[string]Field, len(fields))
 	for index := range fields {
 		field := &fields[index]
@@ -275,7 +354,7 @@ func validateFieldDefinitions(fields []Field, allowSecret bool) (map[string]Fiel
 			return nil, fmt.Errorf("field %q description or placeholder is too long", field.Key)
 		}
 		switch field.Type {
-		case "string", "number", "integer", "boolean", "select":
+		case "string", "number", "integer", "boolean", "select", "list":
 		default:
 			return nil, fmt.Errorf("field %q has unsupported type %q", field.Key, field.Type)
 		}
@@ -284,6 +363,50 @@ func validateFieldDefinitions(fields []Field, allowSecret bool) (map[string]Fiel
 		}
 		if field.Secret && field.Default != nil {
 			return nil, fmt.Errorf("secret field %q cannot define a default value", field.Key)
+		}
+		if field.Type == "list" {
+			if !allowList {
+				return nil, fmt.Errorf("nested list field %q is not supported", field.Key)
+			}
+			if field.Secret {
+				return nil, fmt.Errorf("list field %q cannot be a secret", field.Key)
+			}
+			if field.Format != "" || field.Rows > 0 || field.Pattern != "" || field.Min != nil || field.Max != nil || len(field.Options) > 0 {
+				return nil, fmt.Errorf("list field %q cannot combine scalar constraints", field.Key)
+			}
+			if len(field.ItemFields) == 0 || len(field.ItemFields) > maxListFields {
+				return nil, fmt.Errorf("list field %q must declare between 1 and %d item_fields", field.Key, maxListFields)
+			}
+			itemMap, err := validateFieldDefinitions(field.ItemFields, allowSecret, false)
+			if err != nil {
+				return nil, fmt.Errorf("list field %q item_fields: %w", field.Key, err)
+			}
+			if field.ItemKeyField == "" {
+				return nil, fmt.Errorf("list field %q requires item_key_field", field.Key)
+			}
+			keyField, ok := itemMap[field.ItemKeyField]
+			if !ok || keyField.Type != "string" || !keyField.Required || keyField.Secret {
+				return nil, fmt.Errorf("list field %q item_key_field must reference a required non-secret string item field", field.Key)
+			}
+			if field.MinItems != nil && (*field.MinItems < 0 || *field.MinItems > maxListItems) {
+				return nil, fmt.Errorf("list field %q min_items must be between 0 and %d", field.Key, maxListItems)
+			}
+			if field.MaxItems != nil && (*field.MaxItems < 1 || *field.MaxItems > maxListItems) {
+				return nil, fmt.Errorf("list field %q max_items must be between 1 and %d", field.Key, maxListItems)
+			}
+			if field.MinItems != nil && field.MaxItems != nil && *field.MinItems > *field.MaxItems {
+				return nil, fmt.Errorf("list field %q min_items cannot exceed max_items", field.Key)
+			}
+			if field.Default != nil {
+				if err := validateFieldValue(*field, field.Default); err != nil {
+					return nil, fmt.Errorf("field %q default value: %w", field.Key, err)
+				}
+			}
+			result[field.Key] = *field
+			continue
+		}
+		if len(field.ItemFields) > 0 || field.ItemKeyField != "" || field.MinItems != nil || field.MaxItems != nil {
+			return nil, fmt.Errorf("field %q list constraints are only valid for list fields", field.Key)
 		}
 		if field.Format != "" {
 			if field.Type != "string" || field.Format != "uri" {
@@ -372,18 +495,33 @@ func (m Manifest) TargetField(key string) (Field, bool) {
 func ApplyDefaults(fields []Field, values map[string]any) map[string]any {
 	result := make(map[string]any, len(values))
 	for key, value := range values {
-		result[key] = value
+		result[key] = cloneValue(value)
 	}
 	for _, field := range fields {
+		if field.Type == "list" {
+			if _, exists := result[field.Key]; !exists && field.Default != nil {
+				result[field.Key] = cloneValue(field.Default)
+			}
+			if items, exists := result[field.Key]; exists {
+				if normalized, ok := applyListItemDefaults(field, items); ok {
+					result[field.Key] = normalized
+				}
+			}
+			continue
+		}
 		if _, exists := result[field.Key]; exists || field.Default == nil {
 			continue
 		}
-		result[field.Key] = field.Default
+		result[field.Key] = cloneValue(field.Default)
 	}
 	return result
 }
 
 func ValidateConfigValues(fields []Field, values map[string]any, skipRequired map[string]bool) error {
+	return validateFieldValuesOnMap(fields, values, skipRequired)
+}
+
+func validateFieldValuesOnMap(fields []Field, values map[string]any, skipRequired map[string]bool) error {
 	fieldMap := make(map[string]Field, len(fields))
 	for _, field := range fields {
 		fieldMap[field.Key] = field
@@ -419,8 +557,11 @@ func validateFieldValue(field Field, value any) error {
 		if !ok {
 			return fmt.Errorf("must be a string")
 		}
-		if field.Required && strings.TrimSpace(text) == "" {
-			return fmt.Errorf("is required")
+		if strings.TrimSpace(text) == "" {
+			if field.Required {
+				return fmt.Errorf("is required")
+			}
+			break
 		}
 		if field.Format == "uri" {
 			parsed, err := url.ParseRequestURI(text)
@@ -438,6 +579,9 @@ func validateFieldValue(field Field, value any) error {
 		text, ok := value.(string)
 		if !ok {
 			return fmt.Errorf("must be a string")
+		}
+		if text == "" && !field.Required {
+			break
 		}
 		found := false
 		for _, option := range field.Options {
@@ -463,8 +607,122 @@ func validateFieldValue(field Field, value any) error {
 		if field.Max != nil && number > *field.Max {
 			return fmt.Errorf("must be at most %v", *field.Max)
 		}
+	case "list":
+		items, ok := toListItemMaps(value)
+		if !ok {
+			return fmt.Errorf("must be a list")
+		}
+		minItems := 0
+		if field.MinItems != nil {
+			minItems = *field.MinItems
+		}
+		maxItems := maxListItems
+		if field.MaxItems != nil {
+			maxItems = *field.MaxItems
+		}
+		if len(items) < minItems {
+			return fmt.Errorf("must contain at least %d items", minItems)
+		}
+		if len(items) > maxItems {
+			return fmt.Errorf("must contain at most %d items", maxItems)
+		}
+		seenKeys := make(map[string]bool, len(items))
+		for index, item := range items {
+			if err := validateFieldValuesOnMap(field.ItemFields, item, nil); err != nil {
+				return fmt.Errorf("item %d: %w", index+1, err)
+			}
+			rawKey, _ := item[field.ItemKeyField].(string)
+			key := strings.TrimSpace(rawKey)
+			if key == "" {
+				return fmt.Errorf("item %d: item key is required", index+1)
+			}
+			if seenKeys[key] {
+				return fmt.Errorf("duplicate item key %q", key)
+			}
+			seenKeys[key] = true
+		}
 	}
 	return nil
+}
+
+func applyListItemDefaults(field Field, value any) ([]any, bool) {
+	items, ok := toListItemMaps(value)
+	if !ok {
+		return nil, false
+	}
+	normalized := make([]any, 0, len(items))
+	for _, item := range items {
+		withDefaults := make(map[string]any, len(item)+len(field.ItemFields))
+		for key, itemValue := range item {
+			withDefaults[key] = cloneValue(itemValue)
+		}
+		for _, sub := range field.ItemFields {
+			if _, exists := withDefaults[sub.Key]; exists || sub.Default == nil {
+				continue
+			}
+			withDefaults[sub.Key] = cloneValue(sub.Default)
+		}
+		normalized = append(normalized, withDefaults)
+	}
+	return normalized, true
+}
+
+func toListItemMaps(value any) ([]map[string]any, bool) {
+	switch typed := value.(type) {
+	case []map[string]any:
+		return typed, true
+	case []any:
+		items := make([]map[string]any, 0, len(typed))
+		for _, raw := range typed {
+			item, ok := raw.(map[string]any)
+			if !ok {
+				return nil, false
+			}
+			items = append(items, item)
+		}
+		return items, true
+	case nil:
+		return nil, false
+	default:
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return nil, false
+		}
+		var items []map[string]any
+		if err := json.Unmarshal(encoded, &items); err != nil {
+			return nil, false
+		}
+		return items, true
+	}
+}
+
+func cloneValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		return cloneMap(typed)
+	case []map[string]any:
+		items := make([]map[string]any, len(typed))
+		for index, item := range typed {
+			items[index] = cloneMap(item)
+		}
+		return items
+	case []any:
+		items := make([]any, len(typed))
+		for index, item := range typed {
+			items[index] = cloneValue(item)
+		}
+		return items
+	default:
+		return value
+	}
+}
+
+func cloneMap(source map[string]any) map[string]any {
+	result := make(map[string]any, len(source))
+	for key, value := range source {
+		result[key] = cloneValue(value)
+	}
+	return result
 }
 
 func numberValue(value any) (float64, bool) {
@@ -500,6 +758,12 @@ func StringConfig(fields []Field, values map[string]any) map[string]string {
 		if !exists || value == nil {
 			continue
 		}
+		if field.Type == "list" {
+			if encoded, err := json.Marshal(value); err == nil {
+				result[field.Key] = string(encoded)
+			}
+			continue
+		}
 		switch typed := value.(type) {
 		case string:
 			result[field.Key] = typed
@@ -514,6 +778,198 @@ func StringConfig(fields []Field, values map[string]any) map[string]string {
 		default:
 			if number, ok := numberValue(value); ok {
 				result[field.Key] = strconv.FormatFloat(number, 'f', -1, 64)
+			}
+		}
+	}
+	return result
+}
+
+func MergeSecrets(fields []Field, config map[string]any, secrets map[string]string) map[string]any {
+	result := make(map[string]any, len(config)+len(fields))
+	for key, value := range config {
+		result[key] = cloneValue(value)
+	}
+	for _, field := range fields {
+		if field.Secret {
+			if value := secrets[field.Key]; value != "" {
+				result[field.Key] = value
+			}
+			continue
+		}
+		if field.Type != "list" {
+			continue
+		}
+		items, ok := toListItemMaps(result[field.Key])
+		if !ok {
+			continue
+		}
+		mergedItems := make([]any, 0, len(items))
+		for _, item := range items {
+			clone := cloneMap(item)
+			itemKey, _ := clone[field.ItemKeyField].(string)
+			itemKey = strings.TrimSpace(itemKey)
+			if itemKey != "" {
+				for _, sub := range field.ItemFields {
+					if !sub.Secret {
+						continue
+					}
+					if value := secrets[listSecretPath(field.Key, itemKey, sub.Key)]; value != "" {
+						clone[sub.Key] = value
+					}
+				}
+			}
+			mergedItems = append(mergedItems, clone)
+		}
+		result[field.Key] = mergedItems
+	}
+	return result
+}
+
+func listSecretPath(listKey, itemKey, subKey string) string {
+	return listKey + "." + itemKey + "." + subKey
+}
+
+func splitListSecretPath(path string) (string, string, string, bool) {
+	first := strings.IndexByte(path, '.')
+	last := strings.LastIndexByte(path, '.')
+	if first <= 0 || last <= first || last >= len(path)-1 {
+		return "", "", "", false
+	}
+	return path[:first], path[first+1 : last], path[last+1:], true
+}
+
+func validAdminPageRoute(route string) bool {
+	if route == "" || route[0] != '/' || len(route) > 512 {
+		return false
+	}
+	if strings.ContainsAny(route, "?#\x00\r\n \t\\") {
+		return false
+	}
+	if strings.Contains(route, "..") || strings.Contains(route, "//") {
+		return false
+	}
+	return true
+}
+
+func hasAnySecretField(fields []Field) bool {
+	for _, field := range fields {
+		if field.Secret {
+			return true
+		}
+		if field.Type == "list" && hasAnySecretField(field.ItemFields) {
+			return true
+		}
+	}
+	return false
+}
+
+func validAllowedHostField(fieldMap map[string]Field, reference string) bool {
+	if strings.Contains(reference, ".") {
+		parts := strings.Split(reference, ".")
+		if len(parts) != 2 {
+			return false
+		}
+		field, ok := fieldMap[parts[0]]
+		if !ok || field.Type != "list" || field.ItemKeyField == parts[1] {
+			return false
+		}
+		for _, sub := range field.ItemFields {
+			if sub.Key == parts[1] {
+				return sub.Type == "string" && !sub.Secret
+			}
+		}
+		return false
+	}
+	field, ok := fieldMap[reference]
+	return ok && field.Type == "string"
+}
+
+func allowedHostFieldValues(fields []Field, config map[string]any, reference string) []string {
+	if strings.Contains(reference, ".") {
+		parts := strings.Split(reference, ".")
+		if len(parts) != 2 {
+			return nil
+		}
+		for _, field := range fields {
+			if field.Key != parts[0] || field.Type != "list" {
+				continue
+			}
+			items, ok := toListItemMaps(config[field.Key])
+			if !ok {
+				return nil
+			}
+			values := make([]string, 0, len(items))
+			for _, item := range items {
+				if value, ok := item[parts[1]].(string); ok && strings.TrimSpace(value) != "" {
+					values = append(values, strings.TrimSpace(value))
+				}
+			}
+			return values
+		}
+		return nil
+	}
+	if value, ok := config[reference].(string); ok && strings.TrimSpace(value) != "" {
+		return []string{strings.TrimSpace(value)}
+	}
+	return nil
+}
+
+func secretConfiguredMap(fields []Field, config map[string]any, secrets map[string]string) map[string]bool {
+	result := make(map[string]bool)
+	for _, field := range fields {
+		if field.Secret {
+			result[field.Key] = strings.TrimSpace(secrets[field.Key]) != ""
+			continue
+		}
+		if field.Type != "list" {
+			continue
+		}
+		items, ok := toListItemMaps(config[field.Key])
+		if !ok {
+			continue
+		}
+		for _, item := range items {
+			itemKey, _ := item[field.ItemKeyField].(string)
+			itemKey = strings.TrimSpace(itemKey)
+			if itemKey == "" {
+				continue
+			}
+			for _, sub := range field.ItemFields {
+				if !sub.Secret {
+					continue
+				}
+				path := listSecretPath(field.Key, itemKey, sub.Key)
+				result[path] = strings.TrimSpace(secrets[path]) != ""
+			}
+		}
+	}
+	return result
+}
+
+func allowedSecretPaths(fields []Field, config map[string]any) map[string]bool {
+	result := make(map[string]bool)
+	for _, field := range fields {
+		if field.Secret {
+			result[field.Key] = true
+			continue
+		}
+		if field.Type != "list" {
+			continue
+		}
+		items, ok := toListItemMaps(config[field.Key])
+		if !ok {
+			continue
+		}
+		for _, item := range items {
+			itemKey, _ := item[field.ItemKeyField].(string)
+			itemKey = strings.TrimSpace(itemKey)
+			if itemKey == "" {
+				continue
+			}
+			for _, sub := range field.ItemFields {
+				if sub.Secret {
+					result[listSecretPath(field.Key, itemKey, sub.Key)] = true
+				}
 			}
 		}
 	}

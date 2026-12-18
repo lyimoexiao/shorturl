@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"shorturl/internal/linkutil"
 	"shorturl/internal/model"
 	"shorturl/internal/plugin"
 )
@@ -237,7 +238,7 @@ func (s *Server) selectBaseTarget(ctx context.Context, link model.Link, country,
 	}
 	mode := linkRoutingMode(link, len(targets))
 	target := s.resolver.SelectWithProbe(
-		link.Code,
+		linkutil.SelectionKey(link.Domain, link.Code),
 		targets,
 		mode,
 		linkProbeEnabled(link, mode),
@@ -293,6 +294,9 @@ func (s *Server) resolvePluginTarget(ctx context.Context, target model.RedirectT
 		return plugin.Resolution{}, errors.New("plugin service is unavailable")
 	}
 	linkContext := map[string]any{"link_code": link.Code}
+	if link.Domain != "" {
+		linkContext["host"] = link.Domain
+	}
 	if country != "" {
 		linkContext["country_code"] = country
 	}

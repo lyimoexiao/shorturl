@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { ArrowDown, ArrowUp, Delete, Plus } from '@element-plus/icons-vue'
+import { ArrowDown, ArrowUp, Delete, FolderOpened, Plus } from '@element-plus/icons-vue'
 import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
-import { api, type AvailablePlugin, type Link, type RoutingMode, type Rule } from '../api'
+import { api, type AvailablePlugin, type BrowseEntry, type Link, type RoutingMode, type Rule } from '../api'
 import { buildPluginFieldModel, buildPluginFieldPayload, buildPluginFieldRules, isValidHTTPURL, type PluginFormValue } from '../pluginFields'
 import { useAdminStore } from '../stores/admin'
 import PluginFieldControl from './PluginFieldControl.vue'
+import PluginExplorerDialog from './PluginExplorerDialog.vue'
 import RuleEditor from './RuleEditor.vue'
 
 interface EditableTarget {
@@ -26,6 +27,7 @@ const pluginsLoading = ref(false)
 const pluginLoadMessage = ref('')
 const form = reactive({
   code: '',
+  domain: '',
   routing_mode: 'single' as RoutingMode,
   targets: [emptyTarget()] as EditableTarget[],
   probe_enabled: false,
@@ -35,6 +37,19 @@ const form = reactive({
   expires_at: '',
   active: true,
   rules: [] as Rule[]
+})
+const explorerVisible = ref(false)
+const explorerPlugin = ref<AvailablePlugin>()
+const explorerTargetIndex = ref(-1)
+const explorerInitialSource = computed(() => {
+  const target = form.targets[explorerTargetIndex.value]
+  const value = target?.config.instance
+  return typeof value === 'string' ? value : ''
+})
+const explorerInitialPath = computed(() => {
+  const target = form.targets[explorerTargetIndex.value]
+  const value = target?.config.path
+  return typeof value === 'string' ? value : ''
 })
 const defaultStatusCodeOptions = [
   { value: 200, label: '200 OK' },
@@ -135,6 +150,7 @@ watch(() => [props.modelValue, props.link], () => {
   if (!props.modelValue) return
   Object.assign(form, {
     code: props.link?.code || '',
+    domain: props.link?.domain || '',
     routing_mode: props.link?.routing_mode || 'single',
     targets: normalizeTargets(props.link),
     probe_enabled: props.link?.probe_enabled ?? (props.link?.routing_mode === 'failover'),
@@ -166,6 +182,58 @@ function targetPlugin(target: EditableTarget) {
 
 function targetFields(target: EditableTarget) {
   return targetPlugin(target)?.target_fields || []
+}
+
+function supportsBrowse(target: EditableTarget) {
+  const plugin = targetPlugin(target)
+  if (!plugin?.extensions?.includes('resource.browse')) return false
+  return plugin.target_fields.some(field => field.key === 'path')
+}
+
+function openExplorer(index: number) {
+  const target = form.targets[index]
+  const plugin = target ? targetPlugin(target) : undefined
+  if (!target || !plugin || !supportsBrowse(target)) return
+  explorerTargetIndex.value = index
+  explorerPlugin.value = plugin
+  explorerVisible.value = true
+}
+
+function applyExplorerSelection(payload: { source: string; entries: BrowseEntry[] }) {
+  const target = form.targets[explorerTargetIndex.value]
+  if (!target) return
+  const entries = payload.entries.filter(entry => !entry.is_dir && entry.selectable)
+  if (entries.length === 0) return
+  const fields = targetFields(target)
+  const baseConfig: Record<string, PluginFormValue> = { ...target.config }
+  if (fields.some(field => field.key === 'instance') && payload.source)
+    baseConfig.instance = payload.source
+  if (!fields.some(field => field.key === 'path')) {
+    ElMessage.warning('当前插件不支持通过 Explorer 设置路径')
+    return
+  }
+  target.config = { ...baseConfig, path: entries[0].path }
+  if (entries.length === 1) {
+    ElMessage.success('已应用所选文件')
+    return
+  }
+  if (form.routing_mode === 'single') {
+    ElMessage.info('单目标模式仅应用第一个文件；切换到负载均衡或主备探测可一次添加多个文件目标')
+    return
+  }
+  let added = 0
+  for (const entry of entries.slice(1)) {
+    if (form.targets.length >= 20) break
+    form.targets.push({
+      type: 'plugin',
+      url: '',
+      plugin_id: target.plugin_id,
+      config: { ...baseConfig, path: entry.path },
+      weight: 1
+    })
+    added++
+  }
+  ElMessage.success(`已应用 ${1 + added} 个文件目标`)
 }
 
 function handleTargetPluginChange(target: EditableTarget) {
@@ -270,6 +338,7 @@ async function save() {
   const firstStaticURL = targets.find(target => target.type === 'url')?.url as string | undefined
   const payload = {
     code: form.code,
+    domain: form.domain.trim(),
     destination_url: firstStaticURL || '',
     routing_mode: form.routing_mode,
     targets,
@@ -362,6 +431,10 @@ async function save() {
           </el-col>
         </el-row>
         <template v-if="target.type === 'plugin'">
+          <div v-if="targetPlugin(target)" class="target-plugin-toolbar">
+            <el-text type="info" size="small">目标参数</el-text>
+            <el-button v-if="supportsBrowse(target)" size="small" type="primary" plain :icon="FolderOpened" @click="openExplorer(index)">浏览选择</el-button>
+          </div>
           <el-row v-if="targetPlugin(target)" :gutter="12" class="target-plugin-fields">
             <el-col v-for="field in targetFields(target)" :key="field.key" :span="field.type === 'boolean' ? 12 : 24">
               <el-form-item :label="field.label" :prop="'targets.' + index + '.config.' + field.key" :rules="buildPluginFieldRules(field)">
@@ -407,9 +480,11 @@ async function save() {
       </el-card>
 
       <el-row :gutter="16">
-        <el-col :span="12"><el-form-item label="自定义短码"><el-input v-model="form.code" placeholder="留空自动生成" /></el-form-item></el-col>
-        <el-col :span="12"><el-form-item label="过期时间"><el-date-picker v-model="form.expires_at" type="datetime" value-format="YYYY-MM-DDTHH:mm" placeholder="选择过期时间" style="width: 100%" /></el-form-item></el-col>
+        <el-col :span="8"><el-form-item label="自定义短码"><el-input v-model="form.code" placeholder="留空自动生成" /></el-form-item></el-col>
+        <el-col :span="8"><el-form-item label="绑定域名"><el-input v-model="form.domain" placeholder="留空表示所有域名" /></el-form-item></el-col>
+        <el-col :span="8"><el-form-item label="过期时间"><el-date-picker v-model="form.expires_at" type="datetime" value-format="YYYY-MM-DDTHH:mm" placeholder="选择过期时间" style="width: 100%" /></el-form-item></el-col>
       </el-row>
+      <el-text type="info" size="small" style="display: block; margin: -8px 0 16px">绑定域名后短链只在对应域名下生效；留空时匹配任意域名</el-text>
       <el-form-item label="短链缓存 TTL（秒）" prop="cache_ttl_seconds">
         <div class="link-ttl-field">
           <el-input-number v-model="form.cache_ttl_seconds" :min="0" :max="86400" :step="30" controls-position="right" />
@@ -426,4 +501,12 @@ async function save() {
       </div>
     </template>
   </el-drawer>
+  <PluginExplorerDialog
+    v-model="explorerVisible"
+    :plugin="explorerPlugin"
+    :initial-source="explorerInitialSource"
+    :initial-path="explorerInitialPath"
+    :multiple="form.routing_mode !== 'single'"
+    @select="applyExplorerSelection"
+  />
 </template>

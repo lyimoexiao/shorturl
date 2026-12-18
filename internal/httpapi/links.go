@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"shorturl/internal/geo"
+	"shorturl/internal/linkutil"
 	"shorturl/internal/model"
 	"shorturl/internal/plugin"
 	"shorturl/internal/settings"
@@ -18,6 +19,7 @@ import (
 
 type linkRequest struct {
 	Code                 string                 `json:"code"`
+	Domain               *string                `json:"domain,omitempty"`
 	DestinationURL       string                 `json:"destination_url"`
 	RoutingMode          string                 `json:"routing_mode"`
 	Targets              []model.RedirectTarget `json:"targets"`
@@ -82,8 +84,24 @@ func (s *Server) createLink(w http.ResponseWriter, r *http.Request) {
 		active = *input.Active
 	}
 	probeEnabled := resolveProbeEnabled(input.ProbeEnabled, routingMode, false)
+	domain := ""
+	if input.Domain != nil && strings.TrimSpace(*input.Domain) != "" {
+		normalized, valid := linkutil.NormalizeDomain(*input.Domain)
+		if !valid {
+			writeError(w, http.StatusBadRequest, "domain is invalid")
+			return
+		}
+		if s.plugins != nil {
+			if err := s.plugins.ValidateDomainAllowed(normalized); err != nil {
+				writeError(w, http.StatusForbidden, pluginTargetErrorMessage(err))
+				return
+			}
+		}
+		domain = normalized
+	}
 	link := model.Link{
 		Code:                 code,
+		Domain:               domain,
 		DestinationURL:       destinationURL,
 		RoutingMode:          routingMode,
 		TargetsJSON:          marshalString(targets),
@@ -100,10 +118,11 @@ func (s *Server) createLink(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "code already exists or link is invalid")
 		return
 	}
-	s.cache.Delete("link:" + link.Code)
-	s.resolver.Reset(link.Code)
+	s.invalidateLinkCache(link.Domain, link.Code)
+	s.resolver.Reset(linkutil.SelectionKey(link.Domain, link.Code))
 	s.audit(&current.ID, "create", "link", link.Code, s.clientIP(r), map[string]any{
 		"destination_url":    link.DestinationURL,
+		"domain":             link.Domain,
 		"routing_mode":       link.RoutingMode,
 		"target_count":       len(targets),
 		"target_types":       targetTypes(targets),
@@ -164,6 +183,25 @@ func (s *Server) updateLink(w http.ResponseWriter, r *http.Request) {
 	}
 	probeEnabled := resolveProbeEnabled(input.ProbeEnabled, routingMode, link.ProbeEnabled)
 	oldCode := link.Code
+	oldDomain := link.Domain
+	if input.Domain != nil {
+		nextDomain := ""
+		if strings.TrimSpace(*input.Domain) != "" {
+			normalized, valid := linkutil.NormalizeDomain(*input.Domain)
+			if !valid {
+				writeError(w, http.StatusBadRequest, "domain is invalid")
+				return
+			}
+			if s.plugins != nil {
+				if err := s.plugins.ValidateDomainAllowed(normalized); err != nil {
+					writeError(w, http.StatusForbidden, pluginTargetErrorMessage(err))
+					return
+				}
+			}
+			nextDomain = normalized
+		}
+		link.Domain = nextDomain
+	}
 	link.Code = code
 	link.DestinationURL = destinationURL
 	link.RoutingMode = routingMode
@@ -179,10 +217,10 @@ func (s *Server) updateLink(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "code already exists or link is invalid")
 		return
 	}
-	s.cache.Delete("link:" + oldCode)
-	s.cache.Delete("link:" + link.Code)
-	s.resolver.Reset(oldCode)
-	s.resolver.Reset(link.Code)
+	s.invalidateLinkCache(oldDomain, oldCode)
+	s.invalidateLinkCache(link.Domain, link.Code)
+	s.resolver.Reset(linkutil.SelectionKey(oldDomain, oldCode))
+	s.resolver.Reset(linkutil.SelectionKey(link.Domain, link.Code))
 	if s.plugins != nil {
 		s.plugins.ClearResolveCache()
 	}
@@ -206,8 +244,8 @@ func (s *Server) deleteLink(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not delete link")
 		return
 	}
-	s.cache.Delete("link:" + link.Code)
-	s.resolver.Reset(link.Code)
+	s.invalidateLinkCache(link.Domain, link.Code)
+	s.resolver.Reset(linkutil.SelectionKey(link.Domain, link.Code))
 	if s.plugins != nil {
 		s.plugins.ClearResolveCache()
 	}
@@ -217,68 +255,187 @@ func (s *Server) deleteLink(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) redirect(w http.ResponseWriter, r *http.Request) {
 	code := chi.URLParam(r, "code")
-	var link model.Link
-	if value, ok := s.cache.Get("link:" + code); ok {
-		link, _ = value.(model.Link)
-	} else {
-		if err := s.store.DB.Where("code = ?", code).First(&link).Error; err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		s.cacheLink(link)
+	domain := requestDomain(r)
+	link, found := s.findLink(r, domain, code)
+	if !found {
+		s.renderPluginPage(w, r, http.StatusNotFound, "not_found", map[string]any{
+			"code":    code,
+			"message": "短链不存在",
+		}, "link not found")
+		return
 	}
+	location := s.requestLocation(r)
 
 	if !link.Active || (link.ExpiresAt != nil && link.ExpiresAt.Before(time.Now())) {
-		location := s.requestLocation(r)
 		s.recordAccess(link, r, http.StatusForbidden, "", location)
-		http.Error(w, "link is unavailable", http.StatusForbidden)
+		s.renderPluginPage(w, r, http.StatusForbidden, "forbidden", map[string]any{
+			"code":    link.Code,
+			"message": "短链已停用或已过期",
+		}, "link is unavailable")
 		return
 	}
 
-	location := s.requestLocation(r)
 	country := location.CountryCode
 	ruleTarget, allowed := evaluateRules(link, r, country)
 	if !allowed {
 		s.recordAccess(link, r, http.StatusForbidden, "", location)
-		http.Error(w, "link is unavailable", http.StatusForbidden)
+		s.renderPluginPage(w, r, http.StatusForbidden, "forbidden", map[string]any{
+			"code":    link.Code,
+			"message": "当前访问不满足短链访问规则",
+		}, "link is unavailable")
 		return
 	}
-	if ruleTarget != "" {
-		s.recordAccess(link, r, http.StatusFound, ruleTarget, location)
-		http.Redirect(w, r, ruleTarget, http.StatusFound)
-		return
-	}
-
 	ip := s.clientIP(r)
-	selected, err := s.selectBaseTarget(r.Context(), link, country, ip)
-	if err != nil {
-		s.recordAccess(link, r, http.StatusServiceUnavailable, "", location)
-		http.Error(w, "link is unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	s.redirectToSelectedTarget(w, r, link, selected, location, ip)
-}
-
-func (s *Server) redirectToSelectedTarget(w http.ResponseWriter, r *http.Request, link model.Link, selected model.RedirectTarget, location geo.Location, ip string) {
-	targetURL := selected.URL
-	loggedTarget := targetURL
-	if selected.Type == "plugin" {
-		resolution, err := s.resolvePluginTarget(r.Context(), selected, link, location.CountryCode, ip)
+	targetURL := ruleTarget
+	loggedTarget := ruleTarget
+	if targetURL == "" {
+		selected, err := s.selectBaseTarget(r.Context(), link, country, ip)
 		if err != nil {
 			s.recordAccess(link, r, http.StatusServiceUnavailable, "", location)
-			http.Error(w, "link is unavailable", http.StatusServiceUnavailable)
+			s.renderPluginPage(w, r, http.StatusServiceUnavailable, "error", map[string]any{
+				"code":    link.Code,
+				"message": "短链目标暂时不可用",
+			}, "link is unavailable")
 			return
 		}
-		targetURL = resolution.TargetURL
-		loggedTarget = plugin.SanitizeURLForLog(targetURL)
+		targetURL = selected.URL
+		loggedTarget = targetURL
+		if selected.Type == "plugin" {
+			resolution, err := s.resolvePluginTarget(r.Context(), selected, link, location.CountryCode, ip)
+			if err != nil {
+				s.recordAccess(link, r, http.StatusServiceUnavailable, "", location)
+				s.renderPluginPage(w, r, http.StatusServiceUnavailable, "error", map[string]any{
+					"code":    link.Code,
+					"message": "短链目标解析失败",
+				}, "link is unavailable")
+				return
+			}
+			targetURL = resolution.TargetURL
+			loggedTarget = plugin.SanitizeURLForLog(targetURL)
+		}
 	}
 	if targetURL == "" {
 		s.recordAccess(link, r, http.StatusServiceUnavailable, "", location)
-		http.Error(w, "link is unavailable", http.StatusServiceUnavailable)
+		s.renderPluginPage(w, r, http.StatusServiceUnavailable, "error", map[string]any{
+			"code":    link.Code,
+			"message": "短链未配置可用目标",
+		}, "link is unavailable")
 		return
+	}
+	if s.plugins != nil {
+		guardResult, err := s.evaluateGuards(r, link, targetURL, domain, location, ip)
+		if err != nil {
+			s.recordAccess(link, r, http.StatusServiceUnavailable, "", location)
+			s.renderPluginPage(w, r, http.StatusServiceUnavailable, "error", map[string]any{
+				"code":    link.Code,
+				"message": "访问校验暂时不可用",
+			}, "link is unavailable")
+			return
+		}
+		switch guardResult.Action {
+		case "page":
+			s.recordAccess(link, r, http.StatusOK, loggedTarget, location)
+			writeHTMLPage(w, http.StatusOK, guardResult.HTML)
+			return
+		case "deny":
+			s.recordAccess(link, r, http.StatusForbidden, "", location)
+			message := guardResult.Message
+			if message == "" {
+				message = "当前访问被插件拒绝"
+			}
+			s.renderPluginPage(w, r, http.StatusForbidden, "forbidden", map[string]any{
+				"code":    link.Code,
+				"message": message,
+			}, "link is unavailable")
+			return
+		}
 	}
 	s.recordAccess(link, r, http.StatusFound, loggedTarget, location)
 	http.Redirect(w, r, targetURL, http.StatusFound)
+}
+
+func (s *Server) findLink(r *http.Request, domain, code string) (model.Link, bool) {
+	if domain != "" {
+		if value, ok := s.cache.Get(linkutil.CacheKey(domain, code)); ok {
+			if link, ok := value.(model.Link); ok {
+				return link, true
+			}
+		}
+		if _, hit := s.cache.Get(linkutil.MissKey(domain, code)); !hit {
+			var link model.Link
+			if err := s.store.DB.WithContext(r.Context()).Where("domain = ? AND code = ?", domain, code).First(&link).Error; err == nil {
+				s.cacheLink(link)
+				return link, true
+			}
+			s.cacheDomainMiss(domain, code)
+		}
+	}
+	if value, ok := s.cache.Get(linkutil.CacheKey("", code)); ok {
+		if link, ok := value.(model.Link); ok {
+			return link, true
+		}
+	}
+	var link model.Link
+	if err := s.store.DB.WithContext(r.Context()).Where("domain = ? AND code = ?", "", code).First(&link).Error; err != nil {
+		return model.Link{}, false
+	}
+	s.cacheLink(link)
+	return link, true
+}
+
+func (s *Server) evaluateGuards(r *http.Request, link model.Link, targetURL, domain string, location geo.Location, ip string) (plugin.GuardResult, error) {
+	context := map[string]any{
+		"link_code":    link.Code,
+		"code":         link.Code,
+		"target_url":   targetURL,
+		"country_code": location.CountryCode,
+		"client_ip":    ip,
+		"user_agent":   r.UserAgent(),
+		"referer":      r.Referer(),
+		"path":         r.URL.Path,
+		"method":       r.Method,
+		"host":         domain,
+		"base_url":     s.publicBaseURL(r),
+	}
+	cleared := func(pluginID string, revision uint) bool {
+		cookie, err := r.Cookie(challengeCookieName(pluginID))
+		if err != nil {
+			return false
+		}
+		return s.plugins.ValidateChallengeCookie(pluginID, revision, cookie.Value, time.Now())
+	}
+	return s.plugins.EvaluateGuards(r.Context(), context, cleared)
+}
+
+func (s *Server) renderPluginPage(w http.ResponseWriter, r *http.Request, status int, page string, context map[string]any, fallbackMessage string) {
+	if s.plugins != nil {
+		merged := map[string]any{
+			"status":   status,
+			"path":     r.URL.Path,
+			"host":     requestDomain(r),
+			"base_url": s.publicBaseURL(r),
+		}
+		for key, value := range context {
+			merged[key] = value
+		}
+		result, err := s.plugins.RenderPage(r.Context(), page, merged)
+		if err == nil && result.Handled {
+			writeHTMLPage(w, status, result.HTML)
+			return
+		}
+	}
+	if fallbackMessage == "" {
+		fallbackMessage = http.StatusText(status)
+	}
+	http.Error(w, fallbackMessage, status)
+}
+
+func writeHTMLPage(w http.ResponseWriter, status int, html string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(html))
 }
 
 func (s *Server) requestLocation(r *http.Request) geo.Location {
@@ -349,6 +506,7 @@ func (s *Server) recordAccess(link model.Link, r *http.Request, status int, targ
 	entry := model.AccessLog{
 		LinkID:      link.ID,
 		Code:        link.Code,
+		Domain:      requestDomain(r),
 		Status:      status,
 		TargetURL:   target,
 		IP:          s.clientIP(r),
@@ -386,6 +544,10 @@ func shouldSampleAccess(rate int) bool {
 }
 
 func (s *Server) cacheLink(link model.Link) {
+	s.cacheLinkWithKey(link, linkutil.CacheKey(link.Domain, link.Code))
+}
+
+func (s *Server) cacheLinkWithKey(link model.Link, key string) {
 	ttl := time.Duration(s.settingsSnapshot().CacheTTLSeconds) * time.Second
 	if link.CacheTTLSeconds > 0 {
 		ttl = time.Duration(link.CacheTTLSeconds) * time.Second
@@ -393,7 +555,20 @@ func (s *Server) cacheLink(link model.Link) {
 	if ttl <= 0 {
 		return
 	}
-	s.cache.SetTTL("link:"+link.Code, link, ttl)
+	s.cache.SetTTL(key, link, ttl)
+}
+
+func (s *Server) cacheDomainMiss(domain, code string) {
+	ttl := time.Duration(s.settingsSnapshot().CacheTTLSeconds) * time.Second
+	if ttl <= 0 {
+		return
+	}
+	s.cache.SetTTL(linkutil.MissKey(domain, code), true, ttl)
+}
+
+func (s *Server) invalidateLinkCache(domain, code string) {
+	s.cache.Delete(linkutil.CacheKey(domain, code))
+	s.cache.Delete(linkutil.MissKey(domain, code))
 }
 
 func parseRules(value string) []model.Rule {

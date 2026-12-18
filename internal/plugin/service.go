@@ -22,13 +22,14 @@ import (
 )
 
 type Service struct {
-	store     *store.Store
-	cache     *cache.Cache
-	cipher    *SecretCipher
-	pluginDir string
-	runtimeMu sync.Mutex
-	runtimes  map[string]*runtimeInstance
-	flight    singleflight.Group
+	store        *store.Store
+	cache        *cache.Cache
+	cipher       *SecretCipher
+	challengeKey []byte
+	pluginDir    string
+	runtimeMu    sync.Mutex
+	runtimes     map[string]*runtimeInstance
+	flight       singleflight.Group
 }
 
 func NewService(database *store.Store, linkCache *cache.Cache, dataDir, pluginDir, secretKey string) (*Service, error) {
@@ -43,11 +44,12 @@ func NewService(database *store.Store, linkCache *cache.Cache, dataDir, pluginDi
 		return nil, fmt.Errorf("create plugin directory: %w", err)
 	}
 	return &Service{
-		store:     database,
-		cache:     linkCache,
-		cipher:    cipher,
-		pluginDir: pluginDir,
-		runtimes:  make(map[string]*runtimeInstance),
+		store:        database,
+		cache:        linkCache,
+		cipher:       cipher,
+		challengeKey: deriveChallengeKey(cipher.key),
+		pluginDir:    pluginDir,
+		runtimes:     make(map[string]*runtimeInstance),
 	}, nil
 }
 
@@ -99,11 +101,15 @@ func (s *Service) AvailableFor(admin bool) ([]AvailablePluginView, error) {
 		if err != nil {
 			continue
 		}
+		if !manifest.HasExtension("target.resolve") {
+			continue
+		}
 		result = append(result, AvailablePluginView{
 			ID:           record.ID,
 			Name:         record.Name,
 			Version:      record.Version,
 			Description:  record.Description,
+			Extensions:   manifest.Extensions,
 			TargetFields: manifest.TargetFields,
 		})
 	}
@@ -173,12 +179,10 @@ func (s *Service) Upgrade(id string, reader io.Reader) (PluginView, error) {
 		}
 	}
 	mergedSecrets := make(map[string]string)
-	for _, field := range pkg.Manifest.ConfigFields {
-		if !field.Secret {
-			continue
-		}
-		if value, ok := oldSecrets[field.Key]; ok {
-			mergedSecrets[field.Key] = value
+	allowedSecrets := allowedSecretPaths(pkg.Manifest.ConfigFields, mergedConfig)
+	for key, value := range oldSecrets {
+		if allowedSecrets[key] {
+			mergedSecrets[key] = value
 		}
 	}
 	configErr := validateCompleteConfig(pkg.Manifest, mergedConfig, mergedSecrets)
@@ -239,8 +243,7 @@ func (s *Service) UpdateConfig(id string, input map[string]any, memberUsable *bo
 	}
 	clearSet := make(map[string]bool, len(clearSecretFields))
 	for _, key := range clearSecretFields {
-		field, ok := fieldMap[key]
-		if !ok || !field.Secret {
+		if !isSecretPathInManifest(manifest.ConfigFields, key) {
 			return PluginView{}, newError(ErrorInvalid, fmt.Sprintf("field %q is not a secret config field", key))
 		}
 		clearSet[key] = true
@@ -248,7 +251,7 @@ func (s *Service) UpdateConfig(id string, input map[string]any, memberUsable *bo
 	newConfig := ApplyDefaults(manifest.ConfigFields, oldConfig)
 	newSecrets := make(map[string]string, len(oldSecrets))
 	for key, value := range oldSecrets {
-		if _, ok := fieldMap[key]; ok {
+		if isSecretPathInManifest(manifest.ConfigFields, key) {
 			newSecrets[key] = value
 		}
 	}
@@ -269,6 +272,83 @@ func (s *Service) UpdateConfig(id string, input map[string]any, memberUsable *bo
 			if text != "" {
 				newSecrets[field.Key] = text
 			}
+			continue
+		}
+		if field.Type == "list" {
+			if !provided {
+				continue
+			}
+			if raw == nil {
+				delete(newConfig, field.Key)
+				for key := range newSecrets {
+					if listKey, _, _, ok := splitListSecretPath(key); ok && listKey == field.Key {
+						delete(newSecrets, key)
+					}
+				}
+				continue
+			}
+			items, ok := toListItemMaps(raw)
+			if !ok {
+				return PluginView{}, newError(ErrorInvalid, fmt.Sprintf("%s must be a list", fieldLabel(field)))
+			}
+			subFields := make(map[string]Field, len(field.ItemFields))
+			for _, sub := range field.ItemFields {
+				subFields[sub.Key] = sub
+			}
+			cleanItems := make([]any, 0, len(items))
+			submittedKeys := make(map[string]bool, len(items))
+			for index, item := range items {
+				for key := range item {
+					if _, exists := subFields[key]; !exists {
+						return PluginView{}, newError(ErrorInvalid, fmt.Sprintf("%s item %d: unknown field %q", fieldLabel(field), index+1, key))
+					}
+				}
+				rawKey, _ := item[field.ItemKeyField].(string)
+				itemKey := strings.TrimSpace(rawKey)
+				if itemKey == "" {
+					return PluginView{}, newError(ErrorInvalid, fmt.Sprintf("%s item %d: %s is required", fieldLabel(field), index+1, field.ItemKeyField))
+				}
+				if submittedKeys[itemKey] {
+					return PluginView{}, newError(ErrorInvalid, fmt.Sprintf("%s: duplicate item key %q", fieldLabel(field), itemKey))
+				}
+				submittedKeys[itemKey] = true
+				cleanItem := make(map[string]any, len(field.ItemFields))
+				for _, sub := range field.ItemFields {
+					value, exists := item[sub.Key]
+					if sub.Secret {
+						path := listSecretPath(field.Key, itemKey, sub.Key)
+						if clearSet[path] {
+							delete(newSecrets, path)
+							continue
+						}
+						if !exists || value == nil {
+							continue
+						}
+						text, ok := value.(string)
+						if !ok {
+							return PluginView{}, newError(ErrorInvalid, fmt.Sprintf("%s: %s must be a string", fieldLabel(field), sub.Label))
+						}
+						if text != "" {
+							newSecrets[path] = text
+						}
+						continue
+					}
+					if exists {
+						cleanItem[sub.Key] = value
+					}
+				}
+				cleanItems = append(cleanItems, cleanItem)
+			}
+			for key := range newSecrets {
+				listKey, itemKey, _, ok := splitListSecretPath(key)
+				if !ok || listKey != field.Key {
+					continue
+				}
+				if !submittedKeys[itemKey] {
+					delete(newSecrets, key)
+				}
+			}
+			newConfig[field.Key] = cleanItems
 			continue
 		}
 		if provided {
@@ -620,11 +700,12 @@ func (s *Service) runtimeFor(ctx context.Context, record model.Plugin, manifest 
 	}
 	s.runtimeMu.Unlock()
 	spec := runtimeSpec{
-		plugin:   record,
-		manifest: manifest,
-		config:   config,
-		secrets:  secrets,
-		wasmPath: wasmPath(s.pluginDir, record, manifest),
+		plugin:     record,
+		manifest:   manifest,
+		config:     config,
+		secrets:    secrets,
+		wasmPath:   wasmPath(s.pluginDir, record, manifest),
+		createLink: s.createLinkHandler(record.ID),
 	}
 	entry, err := newRuntimeInstance(ctx, spec)
 	if err != nil {
@@ -753,13 +834,10 @@ func encodeJSON(value any) string {
 }
 
 func toView(record model.Plugin, manifest Manifest, config map[string]any, secrets map[string]string) PluginView {
-	secretConfigured := make(map[string]bool, len(manifest.SecretFields))
-	for _, field := range manifest.SecretFields {
-		secretConfigured[field] = strings.TrimSpace(secrets[field]) != ""
-	}
 	if config == nil {
 		config = map[string]any{}
 	}
+	secretConfigured := secretConfiguredMap(manifest.ConfigFields, config, secrets)
 	return PluginView{
 		ID:                       record.ID,
 		Name:                     record.Name,
@@ -802,19 +880,34 @@ func statusFor(record model.Plugin, manifest Manifest, config map[string]any, se
 }
 
 func validateCompleteConfig(manifest Manifest, config map[string]any, secrets map[string]string) error {
-	combined := make(map[string]any, len(config)+len(secrets))
-	for _, field := range manifest.ConfigFields {
-		if field.Secret {
-			if value, ok := secrets[field.Key]; ok {
-				combined[field.Key] = value
+	combined := MergeSecrets(manifest.ConfigFields, config, secrets)
+	return ValidateConfigValues(manifest.ConfigFields, combined, nil)
+}
+
+func isSecretPathInManifest(fields []Field, path string) bool {
+	if !strings.Contains(path, ".") {
+		for _, field := range fields {
+			if field.Key == path {
+				return field.Secret
 			}
+		}
+		return false
+	}
+	listKey, _, subKey, ok := splitListSecretPath(path)
+	if !ok {
+		return false
+	}
+	for _, field := range fields {
+		if field.Key != listKey || field.Type != "list" {
 			continue
 		}
-		if value, ok := config[field.Key]; ok {
-			combined[field.Key] = value
+		for _, sub := range field.ItemFields {
+			if sub.Key == subKey {
+				return sub.Secret
+			}
 		}
 	}
-	return ValidateConfigValues(manifest.ConfigFields, combined, nil)
+	return false
 }
 
 func mustConfig(record model.Plugin) map[string]any {

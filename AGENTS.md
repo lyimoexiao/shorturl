@@ -4,7 +4,7 @@
 
 1. [开发文档](docs/development.md)：当前架构、数据模型、运行流程与功能边界。
 2. [项目规范](docs/code-standards.md)：代码、Element Plus 页面、交互、构建与提交流程规范。
-3. [插件生态与 ABI](docs/plugin-roadmap.md)：当前插件 ABI、宿主安全边界、官方 OpenList 插件与后续路线；其中“后续路线”章节不代表当前已实现能力。
+3. [插件生态与 ABI](docs/plugin-roadmap.md)：当前插件 ABI、宿主安全边界、官方插件与后续路线；其中“后续路线”章节不代表当前已实现能力。
 4. 与任务直接相关的源码与配置，不要只读文档后猜测实现。
 
 如果改动改变了接口、状态流转、权限、数据模型或用户可见行为，必须在同一次变更中同步更新文档。
@@ -20,7 +20,7 @@
 - 远端：`origin`，分支：`main`。
 - 默认 Docker 镜像在构建期合并 GeoLite2-City（P3TERX `2026.12.16`）、GeoCN（`v26.4.19`）与 GeoLite2-ASN（P3TERX `2026.12.16`），中国大陆优先使用 GeoCN 并可精确到区县，同时提供 ASN、网络组织与 GeoCN 运营商；合并库只打包进 Docker 镜像，不提交 Git 或 Release 压缩包。
 - CI 位于 `.github/workflows/ci.yml`，推送 `v*` tag 触发 `.github/workflows/release.yml`，发布 GitHub Release 并推送 `ghcr.io/lyimoexiao/shorturl` 多架构镜像。
-- 官方插件仓库（已实现）：`https://github.com/lyimoexiao/shorturl-plugins`；首个官方插件 `official.openlist` 已实现，将 OpenList 文件路径解析为下载直链。主仓库保持 Go 1.23；插件模块使用 Go 1.24 构建 WASM（`//go:wasmexport`）。
+- 官方插件仓库（已实现）：`https://github.com/lyimoexiao/shorturl-plugins`；包含 `official.openlist`、`official.custom-pages`、`official.challenge`、`official.interstitial`、`official.public-links`、`official.multidomain` 六个官方插件。主仓库保持 Go 1.23；插件模块使用 Go 1.24 构建 WASM（`//go:wasmexport`）。
 
 ## 不可擅自改变的产品决策
 
@@ -50,6 +50,10 @@
 - `ElAlert` 只用于确实需要强调的一次性/风险提示，例如 API Key 仅显示一次；普通说明使用 `el-text`，操作反馈使用 `ElMessage`，确认使用 `ElMessageBox`，表单错误使用校验规则。
 - 颜色、边框、背景优先使用 `--el-*` 和项目已定义的侧栏变量，不新增破坏暗色模式的硬编码色块。
 - 插件目标可与静态 URL 混用；静态目标与插件目标均参与多目标路由和探测。
+- 短链支持绑定域名，`(domain, code)` 组合唯一；访问时先按当前请求域名匹配短链，再回退到通用短码。启用 `domain.registry` 插件后，仅允许绑定插件已注册的域名。
+- 根路径 `/` 由 `page.render` 插件的 `home` 页面接管；未命中时返回 404，不得跳转 `/admin/`。403、404、503 页面同样可由插件渲染；未命中插件时回退原有纯文本响应。
+- 插件页面能力：声明 `http.handle` 的插件可通过 `admin_pages` 注册管理页面，后台左侧动态渲染菜单，点击后路由 `/admin/plugin-pages/:pluginId/:pageKey` 在主内容区用 iframe 嵌入插件页面。iframe 必须跟随宿主亮暗主题；宿主已显示页面主标题时 iframe 内不得重复大标题。
+- 插件 `list` 字段与嵌套密钥必须由 Element Plus 列表编辑器可视化增删、排序与配置，禁止用 JSON 文本框；`PluginExplorerDialog` 通过 `resource.browse` 浏览实例目录并支持多选文件追加为多目标。
 - 插件配置与目标配置完全由 Manifest Schema 驱动 Element Plus 控件，禁止手写 JSON。
 - 插件管理页 `/admin/plugins` 仅管理员可见；安装/升级使用 `el-dialog` + `el-upload`，配置使用右侧 `el-drawer`，测试结果使用 `el-dialog`，删除/清缓存使用 `ElMessageBox.confirm`。
 - 插件密钥必须加密保存且管理接口不回显，只返回是否已配置；留空保持原值，已配置的必填密钥不强制重新输入，已配置的非必填密钥可勾选清除。
@@ -69,10 +73,11 @@
 | `internal/model` | GORM 模型与持久化字段 |
 | `internal/store` | SQLite 打开、迁移、默认数据、清理任务 |
 | `internal/httpapi` | 路由、认证、业务处理器、校验、审计 |
+| `internal/linkutil` | 短码校验、域名/Host 规范化、短链与缓存键生成 |
 | `internal/balancer` | 加权轮询、主备选择、健康探测 |
 | `internal/cache` | 进程内 TTL 缓存与状态统计 |
 | `internal/settings` | 运行时设置 key、默认值、范围/枚举校验与解析 |
-| `internal/plugin` | 插件 Manifest/包校验、密钥加密、宿主 HTTP、Extism 运行时、解析缓存与生命周期 |
+| `internal/plugin` | 插件 Manifest/包校验、密钥加密、宿主 HTTP、页面/校验/挑战/浏览/建链能力、Extism 运行时、解析缓存与生命周期 |
 | `internal/geo` | 合并库与传统 MaxMind GeoLite2 查询（国家地区、省、市、区县、ASN、网络组织、运营商 ISP） |
 | `web/src/components` | Element Plus 页面与功能组件 |
 | `web/src/stores` | Pinia 状态层（会话、后台数据、主题） |
@@ -154,6 +159,6 @@ go test ./internal/openlist
 - 插件解析失败是否返回通用 503、解析 URL 是否复验、访问日志是否脱敏，插件变更是否清理运行时/解析缓存并重置 balancer？
 - 是否检查了亮色、暗色、登录页、表格、弹窗和抽屉？
 - `pnpm run lint`、`pnpm run build`、`go vet ./...`、`go test ./...`、`go test -race ./...` 是否按影响范围通过？
-- 官方 OpenList 插件的单测、WASM 构建和 ZIP 打包是否通过？
+- 受影响官方插件（OpenList、自定义页面、验证挑战、中间页、公共短链、多域名短链）的单测、WASM 构建和 ZIP 打包是否通过？
 - 文档是否与当前行为一致？
 - 最终回复是否简洁说明了变更、验证结果和提交哈希？

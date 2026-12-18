@@ -9,6 +9,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
+	"shorturl/internal/linkutil"
 	"shorturl/internal/model"
 	"shorturl/internal/store"
 )
@@ -205,8 +206,8 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, link := range links {
-		s.cache.Delete("link:" + link.Code)
-		s.resolver.Reset(link.Code)
+		s.invalidateLinkCache(link.Domain, link.Code)
+		s.resolver.Reset(linkutil.SelectionKey(link.Domain, link.Code))
 	}
 	if len(links) > 0 && s.plugins != nil {
 		s.plugins.ClearResolveCache()

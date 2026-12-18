@@ -73,10 +73,16 @@ const filterToggleText = computed(() => {
   return count > 0 ? `展开筛选 (${count})` : '展开筛选'
 })
 const statusOptions = [
+  { value: 200, label: '200 拦截页面' },
   { value: 302, label: '302 跳转成功' },
   { value: 403, label: '403 规则拒绝' },
   { value: 503, label: '503 解析失败' },
 ]
+function statusTagType(status: number) {
+  if (status === 302) return 'success'
+  if (status === 200) return 'warning'
+  return 'danger'
+}
 const auditActionOptions = [
   { value: 'create', label: 'create · 创建' },
   { value: 'update', label: 'update · 更新' },
@@ -594,10 +600,15 @@ function openIPLookup(ip?: string) {
         <template #default="scope">{{ rowNumber(scope.$index) }}</template>
       </el-table-column>
       <template v-if="kind === 'access'">
-        <el-table-column prop="code" label="短码" width="96" />
+        <el-table-column label="短码" width="150">
+          <template #default="scope">
+            <div>{{ scope.row.code }}</div>
+            <el-text v-if="scope.row.domain" size="small" type="info">{{ scope.row.domain }}</el-text>
+          </template>
+        </el-table-column>
         <el-table-column prop="status" label="状态" width="72">
           <template #default="scope">
-            <el-tag :type="scope.row.status === 302 ? 'success' : 'danger'" size="small">{{ scope.row.status }}</el-tag>
+            <el-tag :type="statusTagType(scope.row.status)" size="small">{{ scope.row.status }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column prop="ip" label="IP" width="144">

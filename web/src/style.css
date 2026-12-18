@@ -688,6 +688,147 @@ body {
   margin-top: 4px;
 }
 
+.plugin-list-editor {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.plugin-list-item {
+  background: var(--el-fill-color-extra-light);
+}
+
+.plugin-list-item .el-card__header {
+  padding: 8px 12px;
+}
+
+.plugin-list-item .el-card__body {
+  padding: 12px 12px 2px;
+}
+
+.plugin-list-item-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.plugin-list-item-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.plugin-list-item-title strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--el-text-color-primary);
+  font-size: 13px;
+}
+
+.plugin-list-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+
+.plugin-list-field-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.plugin-list-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.target-plugin-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: -4px 0 10px;
+}
+
+.explorer-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.explorer-source-select {
+  width: 190px;
+  flex: none;
+}
+
+.explorer-path-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.explorer-error {
+  display: block;
+  margin-bottom: 8px;
+}
+
+.explorer-entry-button {
+  max-width: 100%;
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.explorer-entry-button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.explorer-file-button {
+  color: var(--el-text-color-primary);
+}
+
+.explorer-file-button:hover {
+  color: var(--el-color-primary);
+}
+
+.explorer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.plugin-page-view {
+  width: 100%;
+  height: calc(100vh - 130px);
+  min-height: 460px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: var(--el-border-radius-base);
+  background: var(--el-bg-color);
+  overflow: hidden;
+}
+
+.plugin-page-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: var(--el-bg-color);
+}
+
 @media (max-width: 1200px) {
   body {
     min-width: 0;

@@ -13,11 +13,12 @@ import (
 )
 
 type runtimeSpec struct {
-	plugin   model.Plugin
-	manifest Manifest
-	config   map[string]any
-	secrets  map[string]string
-	wasmPath string
+	plugin     model.Plugin
+	manifest   Manifest
+	config     map[string]any
+	secrets    map[string]string
+	wasmPath   string
+	createLink func(ctx context.Context, input CreateLinkInput) CreateLinkResult
 }
 
 type runtimeInstance struct {
@@ -51,26 +52,22 @@ func newRuntimeInstance(ctx context.Context, spec runtimeSpec) (*runtimeInstance
 	if err != nil {
 		return nil, fmt.Errorf("read plugin module: %w", err)
 	}
-	combinedConfig := make(map[string]any, len(spec.config)+len(spec.secrets))
-	for key, value := range spec.config {
-		combinedConfig[key] = value
-	}
-	for key, value := range spec.secrets {
-		combinedConfig[key] = value
-	}
-	extismConfig := StringConfig(spec.manifest.ConfigFields, combinedConfig)
+	effectiveSecrets := spec.secrets
 	if !spec.manifest.HasPermission("secrets.read") {
-		for _, field := range spec.manifest.SecretFields {
-			delete(extismConfig, field)
-		}
+		effectiveSecrets = nil
 	}
+	combinedConfig := MergeSecrets(spec.manifest.ConfigFields, spec.config, effectiveSecrets)
+	extismConfig := StringConfig(spec.manifest.ConfigFields, combinedConfig)
 	capability, err := NewHTTPCapability(spec.manifest, spec.config)
 	if err != nil {
 		return nil, err
 	}
-	hostFunctions := make([]extism.HostFunction, 0, 1)
+	hostFunctions := make([]extism.HostFunction, 0, 2)
 	if spec.manifest.HasPermission("http.request") {
 		hostFunctions = append(hostFunctions, newHostHTTPFunction(capability))
+	}
+	if spec.manifest.HasPermission("links.write") && spec.createLink != nil {
+		hostFunctions = append(hostFunctions, newHostCreateLinkFunction(spec.createLink))
 	}
 	maxPages := uint32(spec.manifest.Limits.MemoryMB * 16)
 	manifest := extism.Manifest{
@@ -127,7 +124,38 @@ func newHostHTTPFunction(capability *HTTPCapability) extism.HostFunction {
 	)
 }
 
-func (r *runtimeInstance) call(ctx context.Context, export string, input runtimeInput, output any) error {
+func newHostCreateLinkFunction(create func(ctx context.Context, input CreateLinkInput) CreateLinkResult) extism.HostFunction {
+	return extism.NewHostFunctionWithStack(
+		"shorturl_create_link",
+		func(ctx context.Context, current *extism.CurrentPlugin, stack []uint64) {
+			result := CreateLinkResult{}
+			requestBytes, err := current.ReadBytes(stack[0])
+			if err != nil {
+				result.ErrorCode = ErrorInvalid
+				result.Message = "could not read link request"
+			} else {
+				var request CreateLinkInput
+				if unmarshalErr := json.Unmarshal(requestBytes, &request); unmarshalErr != nil {
+					result.ErrorCode = ErrorInvalid
+					result.Message = "invalid link request"
+				} else {
+					result = create(ctx, request)
+				}
+			}
+			encoded, _ := json.Marshal(result)
+			offset, writeErr := current.WriteBytes(encoded)
+			if writeErr != nil {
+				stack[0] = 0
+				return
+			}
+			stack[0] = offset
+		},
+		[]extism.ValueType{extism.ValueTypePTR},
+		[]extism.ValueType{extism.ValueTypePTR},
+	)
+}
+
+func (r *runtimeInstance) call(ctx context.Context, export string, input any, output any) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed || r.plugin == nil {

@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -119,5 +120,90 @@ func TestValidateTargetForUserRejectsDisabledPlugin(t *testing.T) {
 	}
 	if _, err := service.ResolveTarget(context.Background(), "test.plugin", map[string]any{"path": "/demo.zip"}, nil); err == nil {
 		t.Fatal("expected disabled plugin resolution to be rejected")
+	}
+}
+
+func TestUpdateConfigSupportsListFieldsAndNestedSecrets(t *testing.T) {
+	service, database, _ := newTestPluginService(t)
+	packageData := buildTestPackage(t, listTestManifest(), []byte("\x00asm\x01\x00\x00\x00"))
+	if _, err := service.Install(strings.NewReader(string(packageData))); err != nil {
+		t.Fatalf("install plugin: %v", err)
+	}
+	primarySecret := "secret-a"
+	backupSecret := "secret-b"
+	updated, err := service.UpdateConfig("test.list", map[string]any{
+		"instances": []any{
+			map[string]any{"id": "primary", "base_url": "https://a.example.com", "password": primarySecret},
+			map[string]any{"id": "backup", "base_url": "https://b.example.com", "password": backupSecret},
+		},
+		"domains": []any{
+			map[string]any{"domain": "go.example.com"},
+			map[string]any{"domain": "go2.example.com:8443"},
+		},
+	}, nil, nil)
+	if err != nil {
+		t.Fatalf("update plugin config: %v", err)
+	}
+	primaryPath := "instances.primary.password"
+	backupPath := "instances.backup.password"
+	if !updated.SecretConfigured[primaryPath] || !updated.SecretConfigured[backupPath] {
+		t.Fatalf("expected nested secrets to be configured: %#v", updated.SecretConfigured)
+	}
+	encodedConfig, _ := json.Marshal(updated.Config)
+	if strings.Contains(string(encodedConfig), primarySecret) || strings.Contains(string(encodedConfig), backupSecret) {
+		t.Fatalf("nested secrets leaked into config view: %s", encodedConfig)
+	}
+	loaded, err := service.loadSecrets("test.list")
+	if err != nil || loaded[primaryPath] != primarySecret || loaded[backupPath] != backupSecret {
+		t.Fatalf("unexpected nested secrets: %#v, %v", loaded, err)
+	}
+	var stored model.PluginSecret
+	if err := database.DB.Where("plugin_id = ?", "test.list").First(&stored).Error; err != nil {
+		t.Fatalf("load stored plugin secret: %v", err)
+	}
+	if strings.Contains(stored.Ciphertext, primarySecret) || strings.Contains(stored.Ciphertext, backupSecret) {
+		t.Fatal("nested secrets were stored without encryption")
+	}
+
+	if err := database.DB.Model(&model.Plugin{}).Where("id = ?", "test.list").Update("enabled", true).Error; err != nil {
+		t.Fatalf("enable plugin row: %v", err)
+	}
+	allowed, hasRegistry := service.AllowedDomains()
+	if !hasRegistry || !allowed["go.example.com"] || !allowed["go2.example.com:8443"] {
+		t.Fatalf("unexpected allowed domains: %#v", allowed)
+	}
+	if err := service.ValidateDomainAllowed("unknown.example.com"); err == nil {
+		t.Fatal("expected unregistered domain to be rejected")
+	}
+
+	if _, err := service.UpdateConfig("test.list", map[string]any{
+		"instances": []any{
+			map[string]any{"id": "primary.us", "base_url": "https://a.example.com", "password": primarySecret},
+			map[string]any{"id": "primary.us", "base_url": "https://c.example.com", "password": backupSecret},
+		},
+	}, nil, nil); err == nil {
+		t.Fatal("expected duplicate list item keys to be rejected")
+	}
+
+	updated, err = service.UpdateConfig("test.list", map[string]any{
+		"instances": []any{
+			map[string]any{"id": "primary", "base_url": "https://a.example.com"},
+		},
+	}, nil, nil)
+	if err != nil {
+		t.Fatalf("update list without secrets: %v", err)
+	}
+	if !updated.SecretConfigured[primaryPath] || updated.SecretConfigured[backupPath] {
+		t.Fatalf("expected primary secret preserved and removed item secret cleared: %#v", updated.SecretConfigured)
+	}
+	loaded, _ = service.loadSecrets("test.list")
+	if loaded[primaryPath] != primarySecret {
+		t.Fatal("blank nested secret should preserve the existing secret")
+	}
+	if _, exists := loaded[backupPath]; exists {
+		t.Fatalf("removed list item secret should be deleted: %#v", loaded)
+	}
+	if _, err := service.UpdateConfig("test.list", map[string]any{}, nil, []string{primaryPath}); err == nil {
+		t.Fatal("expected clearing a required nested secret to be rejected")
 	}
 }
