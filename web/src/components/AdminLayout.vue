@@ -58,7 +58,13 @@ watch(() => activeMenu.value, loadCurrentView)
 <template>
   <el-container class="admin-layout">
     <el-aside width="232px" class="admin-aside">
-      <div class="aside-brand"><span class="brand-mark">SU</span><div><strong>ShortURL</strong><el-text size="small" type="info">Control Plane</el-text></div></div>
+      <div class="aside-brand">
+        <el-avatar :size="40" :icon="Link" class="aside-logo" />
+        <div>
+          <strong>ShortURL</strong>
+          <el-text size="small" type="info">短链管理后台</el-text>
+        </div>
+      </div>
       <el-menu :default-active="activeMenu" class="admin-menu" @select="selectMenu">
         <el-menu-item index="overview"><el-icon><DataAnalysis /></el-icon><span>总览</span></el-menu-item>
         <el-menu-item index="links"><el-icon><Link /></el-icon><span>短链管理</span></el-menu-item>
