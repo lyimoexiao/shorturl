@@ -493,6 +493,15 @@ body {
   word-break: break-word;
 }
 
+.ip-lookup-dialog {
+  min-height: 180px;
+}
+
+.ip-lookup-note {
+  display: block;
+  margin-top: 12px;
+}
+
 .plugin-cell {
   display: flex;
   flex-direction: column;

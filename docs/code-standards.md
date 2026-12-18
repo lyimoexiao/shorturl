@@ -28,6 +28,8 @@
 - `internal/settings` 只定义运行时设置 key、默认值、范围/枚举校验和解析；不依赖 HTTP 或存储层。
 - `internal/model` 只放数据模型、JSON 标签和 GORM 标签。
 - OpenList 等具体插件实现与构建脚本只能位于独立插件仓库 `lyimoexiao/shorturl-plugins`；不要复制进主仓库，也不要在 `internal/httpapi` 或 `internal/balancer` 写 OpenList 特判。
+- `cmd/geomerge` 只负责构建期合并 GeoLite2-City、GeoCN 与 GeoLite2-ASN；运行时业务只能通过 `internal/geo` 查询地域、ASN、网络组织与运营商。不要把 `.mmdb`、GeoCN 下载的 `full.txt` 或临时合并库提交到 Git；合并数据只打包进 Docker 镜像，不进入 Release 二进制压缩包。
+- `internal/geo` 只读 `.mmdb` 并返回结构化的 `Location`，不写数据库、不做 HTTP 校验；兼容 `ShortURL-GeoIP` 合并库与传统 GeoLite2 库，缺字段时返回零值。合并顺序必须保持 GeoLite2-City → GeoCN 覆盖中国大陆 → GeoLite2-ASN 顶层合并，ASN 叠加不得覆盖已有地域或 ISP。
 - 新增业务逻辑优先留在已有包内，不随意创建无职责的新包或 `pkg/` 层。
 
 ### 2.2 数据访问与 ORM
@@ -44,8 +46,9 @@
 - 校验顺序：请求体合法 → 参数范围和枚举 → 身份与权限 → 资源存在与所有权 → 写入。
 - 区分 400、401、403、404、409、500，不要把所有错误都变成 500 或 200。
 - 管理列表服务端分页统一使用 `page`（默认 1）和 `page_size`（默认 20，最大 100），响应为 `{items, total, page, page_size}`；非法参数返回 400，越界页夹紧到最后一页，空列表的 `items` 必须是 `[]`。
-- 访问记录筛选参数必须校验：`status` 为 100–599、`country_code` 为两位字母、`code` 符合短码格式、时间使用 RFC3339 且起始不晚于结束；文本包含匹配必须转义 SQLite `LIKE` 通配符，并始终叠加成员范围，不能让筛选绕过资源归属。
+- 访问记录筛选参数必须校验：`status` 为 100–599、`country_code` 为两位字母、`code` 符合短码格式、`province` / `city` / `county` 最长 128 字节、时间使用 RFC3339 且起始不晚于结束；文本包含匹配必须转义 SQLite `LIKE` 通配符，并始终叠加成员范围，不能让筛选绕过资源归属。
 - 操作审计筛选仅管理员可用，参数必须校验：`user_id` 为正整数，`action` / `resource_type` 最长 64 字节并精确匹配，`resource_id` 最长 128 字节、`ip` 最长 64 字节并做包含匹配，时间使用 RFC3339 且起始不晚于结束；重复、空值或非法参数返回 400，包含匹配同样必须转义 SQLite `LIKE` 通配符。
+- `GET /api/geo/lookup` 必须受 `requireAuth` 保护，只接受一个 `ip` 查询参数（最长 64 字节，必须能被 `net.ParseIP` 解析，返回规范化 IP）；缺失、重复、空值、超长或非法 IP 返回 400，未配置 GeoIP 数据库返回 503，查询成功返回 `{ip, country_code, country_name, province, city, county, asn, asn_organization, isp}`，私有或未覆盖地址允许返回空归属字段。该接口只读，不写访问记录或审计。
 - 输入长度和范围必须有明确上限；短链目标、权重、探测间隔、状态码等复用 `internal/httpapi/targets.go` 中的常量。
 - 系统设置必须经过 `internal/settings.Normalize` 校验：`PUT /api/settings` 遇到任一非法值应整次返回 400，不得部分写入；保存成功后同步刷新运行时快照、缓存 TTL/容量、探测超时、清理周期和 balancer 健康状态，并写入审计。
 - 单链 `cache_ttl_seconds` 必须校验为 0–86400 的整数；0 表示跟随系统默认缓存 TTL。列表快速开关启停时必须保留原值，不能把单链 TTL 重置为 0。
@@ -182,6 +185,7 @@
 - 新增短链、编辑短链：`el-drawer` 从右侧打开（`direction="rtl"`），不得改回居中弹窗。
 - 新增用户、编辑用户、新增 API Key：按钮触发 `el-dialog`，不要在页面内展开常驻表单。
 - 查看操作审计详情：操作列“查看详情”按钮打开 `el-dialog`。
+- 查看 IP 归属信息：访问记录、操作审计和登录会话表格中的 IP 使用 `el-button link type="primary"`，点击后打开统一的 `IPLookupDialog.vue`（`el-dialog` + `el-descriptions`），展示 IP、国家地区、省/直辖市、城市、区县、ASN、运营商与网络组织；加载时使用 `v-loading`，失败时可重试，空归属使用 `el-empty` / `el-text` 说明，不弹出浏览器提示框、不在表格中展开原始字段。
 - 插件安装、升级：`el-dialog` + `el-upload`；插件配置：右侧 `el-drawer`；插件测试结果：`el-dialog` + 步骤表格；启用插件前用 `ElMessageBox.confirm` 展示权限清单；删除插件、清除插件缓存使用确认框。
 - 删除短链、删除用户、撤销/删除 API Key、清除缓存、强制注销会话：使用 `ElMessageBox.confirm`。
 - 操作成功/失败使用 `ElMessage`；不要用浏览器原生提示框。
@@ -197,12 +201,13 @@
 - 分页状态与数据量变化联动，数据刷新后回到第 1 页；空数据使用 `el-empty`。
 - 访问记录和操作审计必须使用服务端分页：切换页码、每页条数或页签时请求后端，不在前端对全量日志切片；`TablePagination` 使用接口返回的 `total`，不要在 store 或布局中预加载日志。
 - 访问记录与操作审计的筛选区都放在卡片内容顶部、表格上方，使用 `el-form` + `FormInstance` + `:rules`；筛选表单可折叠（卡片头部提供展开/收起按钮，配合 `ElCollapseTransition`，默认展开，收起时展示已应用条件数量，收起不改变已应用条件），表格高度随折叠状态调整，避免重复滚动或视觉冲突。
-- 访问记录筛选字段：短码使用 `el-select`（`filterable`、`clearable`、`allow-create`），状态使用 `el-select`，IP、国家/地区、User-Agent、Referer 使用 `el-input`，时间范围使用 `el-date-picker` 的 `datetimerange`。
+- 访问记录筛选字段：短码使用 `el-select`（`filterable`、`clearable`、`allow-create`），状态使用 `el-select`，IP、国家地区、省/直辖市、城市、区县、User-Agent、Referer 使用 `el-input`，时间范围使用 `el-date-picker` 的 `datetimerange`；表格列标题统一使用“国家地区”，展示国家名称/代码与省/市/区县路径，不把地域信息拆成难读的裸代码。
 - 操作审计筛选字段：操作用户使用 `el-select`（`filterable`、`clearable`，选项包含当前用户与当前页已删除用户），动作、资源类型使用 `el-select`（`filterable`、`clearable`、`allow-create`），资源 ID、IP 使用 `el-input`，时间范围使用 `el-date-picker` 的 `datetimerange`。
 - 两类筛选的所有条件均按 AND 提交，点击查询或重置后页码回到 1，分页仍由服务端执行；切换访问记录/操作审计时各自保留表单与已应用条件，服务端筛选不得绕过权限与资源范围。
 - 短链列表的启用/停用列使用 `el-switch`，带加载态和 `inline-prompt`，切换失败时回滚 UI 并提示。
 - 插件列表同样使用 `el-table` + `TablePagination` + `v-loading` + `el-empty`，操作列固定右侧；启用状态使用 `el-switch`，启用前确认权限清单。
 - 访问记录和操作审计的“序号”列必须按当前排序倒序显示：最新记录序号最大，分页切换后继续正确计算。
+- 访问记录、操作审计与登录会话的 IP 列必须可点击并打开 IP 归属弹窗；无 IP 时显示 `-`，不能把可点击 IP 写成纯文本或 `<a href>` 外部链接。
 - 长 URL、UA、Referer、详情等用 `show-overflow-tooltip` 或等价方式处理，不撑破表格布局。
 
 ### 4.6 操作审计与用户管理
@@ -222,7 +227,7 @@
 
 ### 4.7 缓存、会话与系统设置
 
-- 会话页面显示用户、角色、IP、UA、登录时间、过期时间、当前会话标识，并提供强制注销。
+- 会话页面显示用户、角色、IP、UA、登录时间、过期时间、当前会话标识，并提供强制注销；IP 使用统一 IP 归属弹窗。
 - 缓存页面显示条目数、命中、未命中、命中率、TTL、容量上限、LRU 淘汰次数和缓存键明细，并提供刷新、清除缓存。
 - 系统设置页使用单个 `el-form` + `:model` + `:rules` + `FormInstance`，按“基础与短链 / 缓存与清理 / 健康探测默认值 / 访问、会话与安全”分区，全部使用 Element Plus 控件：
   - 外部地址、保留天数和自定义 IP 请求头等使用 `el-input` / `el-input-number`，布尔项使用 `el-switch`，客户端 IP 来源等枚举使用 `el-select`，默认状态码使用 `el-select`（`multiple`、`filterable`、`allow-create`）；自定义请求头输入框仅在来源为 `custom` 时启用，选择 `custom` 却未填写时由表单规则拦截。
@@ -245,7 +250,7 @@
   - 背景、文字、边框、填充使用 `--el-*`
   - 侧栏使用 `:root` / `html.dark` 下的 `--app-aside-*` 变量
   - 图表使用 `getComputedStyle` 读取 `--el-color-primary`、`--el-text-color-*`、`--el-border-color-*`、`--el-bg-color-overlay`，切换主题后重新渲染
-- 亮暗两种主题都要检查卡片、表格、输入框、下拉层、日期选择器、抽屉、弹窗、空状态和 ECharts。
+- 亮暗两种主题都要检查卡片、表格、输入框、下拉层、日期选择器、抽屉、弹窗、IP 归属弹窗、空状态和 ECharts。
 
 ### 4.9 视觉与可访问性
 
@@ -280,6 +285,7 @@
   - 其他 `vendor`
 - 不要把构建产物 `web/dist` 或依赖目录提交到 Git。
 - 主仓库保持 Go 1.23；官方 OpenList 插件模块使用 Go 1.24 以支持 `//go:wasmexport`，构建插件时需要 Go 1.24 或更高版本。插件仓库的 `plugin.wasm`、`dist/` 和 `*.zip` 不提交 Git。
+- Docker 镜像构建使用 `Dockerfile` 多阶段合并 GeoLite2-City、GeoCN 与 GeoLite2-ASN 数据并输出单库；CI 与发布分别由 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 负责。发布 tag 使用 `v*`（首个版本 `v0.0.1`），推送 GHCR 镜像与 GitHub Release 压缩包；合并后的 GeoIP 数据只进入 Docker 镜像。
 
 ## 6. Git、许可证与推送
 
@@ -305,6 +311,7 @@ git config --global user.email
 - 除用户明确要求只保留本地外，完成并验证后提交并推送到 `origin main`。
 - 推送前确认 `git status` 不含 `data/`、`.env`、`web/dist/`、`web/node_modules/`、临时文件或无关改动。
 - 官方插件仓库使用同一全局 Git 身份、单行 Conventional Commits 和 `main` 分支；推送前确认不包含 `plugin.wasm`、`dist/` 或临时 ZIP。
+- 发布时创建并推送 `v*` tag，确认 GitHub Actions 的 CI/Release 工作流通过、GHCR 镜像可拉取且 GitHub Release 资产完整；不要用发布流程提交任何 `.mmdb` 或 GeoIP 数据文件。
 
 ## 7. 验证与交付
 
@@ -313,7 +320,7 @@ git config --global user.email
 修改后端：
 
 ```bash
-gofmt -w cmd/server internal
+gofmt -w cmd internal
 go vet ./...
 go test ./...
 go test -race ./...
@@ -368,6 +375,9 @@ go test ./internal/openlist
 - [ ] 固定左侧栏、无顶部 Header、标题只在主内容一次。
 - [ ] 短链表单仍是右侧 `el-drawer`，规则编辑器不是 JSON 文本框。
 - [ ] 操作审计显示用户、详情用弹窗、日志序号倒序；访问记录和操作审计使用服务端分页。
+- [ ] 访问记录“国家地区”列与筛选支持到区县，GeoCN 优先覆盖中国大陆且 GeoLite2 全球兜底；ASN、网络组织、ISP 合并正确且不覆盖地域；Docker 镜像默认加载合并库，仓库与 Release 不包含 `.mmdb`。
+- [ ] 访问记录、操作审计和登录会话的 IP 可点击，IP 归属弹窗包含 ASN、运营商、网络组织，鉴权/参数校验/503 行为正确。
+- [ ] CI 覆盖 Go/前端检查与 Docker 冒烟，`v0.0.1` 发布流程可生成 GitHub Release 并推送 GHCR 多架构镜像。
 - [ ] 插件表单由 Schema 驱动，没有 JSON 文本编辑；启用确认、测试弹窗、密钥配置和删除保护符合 Element Plus 规范。
 - [ ] 亮暗主题、侧栏底部切换按钮和图表配色正常。
 - [ ] 没有滥用 `ElAlert`，没有原生弹窗。

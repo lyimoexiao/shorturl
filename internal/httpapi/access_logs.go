@@ -15,6 +15,7 @@ import (
 
 const (
 	maxLogIPFilterLength              = 64
+	maxAccessLogRegionFilterLength    = 128
 	maxAccessLogUserAgentFilterLength = 512
 	maxAccessLogRefererFilterLength   = 2048
 )
@@ -26,6 +27,9 @@ type accessLogFilters struct {
 	Status      int
 	IP          string
 	CountryCode string
+	Province    string
+	City        string
+	County      string
 	UserAgent   string
 	Referer     string
 	StartTime   *time.Time
@@ -107,6 +111,19 @@ func parseAccessLogFilters(query url.Values) (accessLogFilters, error) {
 		filters.CountryCode = strings.ToUpper(countryCode)
 	}
 
+	filters.Province, err = logTextFilter(query, "province", maxAccessLogRegionFilterLength)
+	if err != nil {
+		return accessLogFilters{}, err
+	}
+	filters.City, err = logTextFilter(query, "city", maxAccessLogRegionFilterLength)
+	if err != nil {
+		return accessLogFilters{}, err
+	}
+	filters.County, err = logTextFilter(query, "county", maxAccessLogRegionFilterLength)
+	if err != nil {
+		return accessLogFilters{}, err
+	}
+
 	filters.UserAgent, err = logTextFilter(query, "user_agent", maxAccessLogUserAgentFilterLength)
 	if err != nil {
 		return accessLogFilters{}, err
@@ -184,6 +201,15 @@ func applyAccessLogFilters(query *gorm.DB, filters accessLogFilters) *gorm.DB {
 	}
 	if filters.CountryCode != "" {
 		query = query.Where("country_code = ?", filters.CountryCode)
+	}
+	if filters.Province != "" {
+		query = query.Where("province LIKE ? ESCAPE '\\'", containsLikePattern(filters.Province))
+	}
+	if filters.City != "" {
+		query = query.Where("city LIKE ? ESCAPE '\\'", containsLikePattern(filters.City))
+	}
+	if filters.County != "" {
+		query = query.Where("county LIKE ? ESCAPE '\\'", containsLikePattern(filters.County))
 	}
 	if filters.UserAgent != "" {
 		query = query.Where("user_agent LIKE ? ESCAPE '\\'", containsLikePattern(filters.UserAgent))

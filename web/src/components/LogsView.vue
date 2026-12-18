@@ -5,6 +5,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElCollapseTransition, ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { api, type AccessLog, type AccessLogFilters, type AuditLog, type AuditLogFilters, type PaginatedResponse } from '../api'
 import { useAdminStore } from '../stores/admin'
+import IPLookupDialog from './IPLookupDialog.vue'
 import TablePagination from './TablePagination.vue'
 
 const props = defineProps<{ kind: 'access' | 'audit' }>()
@@ -15,6 +16,9 @@ interface AccessLogFilterForm {
   status?: number
   ip: string
   country_code: string
+  province: string
+  city: string
+  county: string
   user_agent: string
   referer: string
   timeRange: string[]
@@ -37,6 +41,8 @@ const loading = ref(false)
 const detailVisible = ref(false)
 const activeAudit = ref<AuditLog | null>(null)
 const auditDetailText = computed(() => formatAuditDetail(activeAudit.value?.detail_json))
+const ipLookupVisible = ref(false)
+const ipLookupAddress = ref('')
 const filterFormRef = ref<FormInstance>()
 const accessFilterForm = reactive<AccessLogFilterForm>(emptyAccessLogFilterForm())
 const auditFilterForm = reactive<AuditLogFilterForm>(emptyAuditLogFilterForm())
@@ -115,6 +121,9 @@ const accessFilterRules: FormRules = {
     },
     trigger: ['blur', 'change'],
   }],
+  province: [{ max: 128, message: '省/直辖市不能超过 128 个字符', trigger: 'blur' }],
+  city: [{ max: 128, message: '城市不能超过 128 个字符', trigger: 'blur' }],
+  county: [{ max: 128, message: '区县不能超过 128 个字符', trigger: 'blur' }],
   user_agent: [{ max: 512, message: 'User-Agent 不能超过 512 个字符', trigger: 'blur' }],
   referer: [{ max: 2048, message: 'Referer 不能超过 2048 个字符', trigger: 'blur' }],
 }
@@ -158,6 +167,7 @@ let syncPageFromResponse = false
 watch(() => props.kind, () => {
   detailVisible.value = false
   activeAudit.value = null
+  ipLookupVisible.value = false
   rows.value = []
   total.value = 0
   cancelPendingRequest()
@@ -195,6 +205,9 @@ function emptyAccessLogFilterForm(): AccessLogFilterForm {
     status: undefined,
     ip: '',
     country_code: '',
+    province: '',
+    city: '',
+    county: '',
     user_agent: '',
     referer: '',
     timeRange: [],
@@ -217,11 +230,17 @@ function buildAccessLogFilters(): AccessLogFilters {
   const code = (accessFilterForm.code || '').trim()
   const ip = (accessFilterForm.ip || '').trim()
   const countryCode = (accessFilterForm.country_code || '').trim().toUpperCase()
+  const province = (accessFilterForm.province || '').trim()
+  const city = (accessFilterForm.city || '').trim()
+  const county = (accessFilterForm.county || '').trim()
   const userAgent = (accessFilterForm.user_agent || '').trim()
   const referer = (accessFilterForm.referer || '').trim()
   accessFilterForm.code = code
   accessFilterForm.ip = ip
   accessFilterForm.country_code = countryCode
+  accessFilterForm.province = province
+  accessFilterForm.city = city
+  accessFilterForm.county = county
   accessFilterForm.user_agent = userAgent
   accessFilterForm.referer = referer
   if (code)
@@ -232,6 +251,12 @@ function buildAccessLogFilters(): AccessLogFilters {
     filters.ip = ip
   if (countryCode)
     filters.country_code = countryCode
+  if (province)
+    filters.province = province
+  if (city)
+    filters.city = city
+  if (county)
+    filters.county = county
   if (userAgent)
     filters.user_agent = userAgent
   if (referer)
@@ -353,6 +378,14 @@ function formatDateTime(value?: string) {
   return value ? new Date(value).toLocaleString('zh-CN') : '-'
 }
 
+function formatLocation(log: AccessLog) {
+  const country = (log.country_name || log.country_code || '').trim()
+  const regionParts = [log.province, log.city, log.county].map(value => (value || '').trim()).filter(Boolean)
+  const region = regionParts.filter((part, index) => index === 0 || part !== regionParts[index - 1]).join(' / ')
+  if (country && region) return `${country} · ${region}`
+  return country || region || '-'
+}
+
 function rowNumber(index: number) {
   return total.value - ((currentPage.value - 1) * pageSize.value + index)
 }
@@ -376,6 +409,13 @@ function formatAuditDetail(value?: string) {
 function openAuditDetail(log: AuditLog) {
   activeAudit.value = log
   detailVisible.value = true
+}
+
+function openIPLookup(ip?: string) {
+  if (!ip)
+    return
+  ipLookupAddress.value = ip
+  ipLookupVisible.value = true
 }
 </script>
 
@@ -438,8 +478,23 @@ function openAuditDetail(log: AuditLog) {
               </el-form-item>
             </el-col>
             <el-col :xs="24" :sm="12" :lg="6">
-              <el-form-item label="国家/地区" prop="country_code">
-                <el-input v-model="accessFilterForm.country_code" clearable maxlength="2" placeholder="如 CN" />
+              <el-form-item label="国家地区" prop="country_code">
+                <el-input v-model="accessFilterForm.country_code" clearable maxlength="2" placeholder="ISO 代码，如 CN" />
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12" :lg="6">
+              <el-form-item label="省/直辖市" prop="province">
+                <el-input v-model="accessFilterForm.province" clearable maxlength="128" placeholder="如：浙江省" />
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12" :lg="6">
+              <el-form-item label="城市" prop="city">
+                <el-input v-model="accessFilterForm.city" clearable maxlength="128" placeholder="如：杭州市" />
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12" :lg="6">
+              <el-form-item label="区县" prop="county">
+                <el-input v-model="accessFilterForm.county" clearable maxlength="128" placeholder="如：西湖区" />
               </el-form-item>
             </el-col>
             <el-col :xs="24" :sm="12" :lg="6">
@@ -540,17 +595,24 @@ function openAuditDetail(log: AuditLog) {
         <template #default="scope">{{ rowNumber(scope.$index) }}</template>
       </el-table-column>
       <template v-if="kind === 'access'">
-        <el-table-column prop="code" label="短码" width="110" />
-        <el-table-column prop="status" label="状态" width="80">
+        <el-table-column prop="code" label="短码" width="96" />
+        <el-table-column prop="status" label="状态" width="72">
           <template #default="scope">
             <el-tag :type="scope.row.status === 302 ? 'success' : 'danger'" size="small">{{ scope.row.status }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="ip" label="IP" width="150" />
-        <el-table-column prop="country_code" label="国家" width="80" />
-        <el-table-column prop="user_agent" label="User-Agent" min-width="220" show-overflow-tooltip />
-        <el-table-column prop="referer" label="Referer" min-width="180" show-overflow-tooltip />
-        <el-table-column prop="created_at" label="时间" width="180">
+        <el-table-column prop="ip" label="IP" width="144">
+          <template #default="scope">
+            <el-button v-if="scope.row.ip" link type="primary" @click="openIPLookup(scope.row.ip)">{{ scope.row.ip }}</el-button>
+            <el-text v-else type="info">-</el-text>
+          </template>
+        </el-table-column>
+        <el-table-column label="国家地区" min-width="250" show-overflow-tooltip>
+          <template #default="scope">{{ formatLocation(scope.row) }}</template>
+        </el-table-column>
+        <el-table-column prop="user_agent" label="User-Agent" min-width="150" show-overflow-tooltip />
+        <el-table-column prop="referer" label="Referer" min-width="130" show-overflow-tooltip />
+        <el-table-column prop="created_at" label="时间" width="168">
           <template #default="scope">{{ formatDateTime(scope.row.created_at) }}</template>
         </el-table-column>
       </template>
@@ -564,7 +626,10 @@ function openAuditDetail(log: AuditLog) {
           <template #default="scope">{{ scope.row.resource_id || '-' }}</template>
         </el-table-column>
         <el-table-column prop="ip" label="IP" width="140">
-          <template #default="scope">{{ scope.row.ip || '-' }}</template>
+          <template #default="scope">
+            <el-button v-if="scope.row.ip" link type="primary" @click="openIPLookup(scope.row.ip)">{{ scope.row.ip }}</el-button>
+            <el-text v-else type="info">-</el-text>
+          </template>
         </el-table-column>
         <el-table-column prop="created_at" label="时间" width="180">
           <template #default="scope">{{ formatDateTime(scope.row.created_at) }}</template>
@@ -597,4 +662,6 @@ function openAuditDetail(log: AuditLog) {
       <el-button @click="detailVisible = false">关闭</el-button>
     </template>
   </el-dialog>
+
+  <IPLookupDialog v-model="ipLookupVisible" :ip="ipLookupAddress" />
 </template>

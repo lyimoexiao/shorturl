@@ -43,6 +43,7 @@ func main() {
 		log.Printf("geoip disabled: %v", err)
 	}
 	if geoLookup != nil {
+		log.Printf("geoip loaded from %s (type=%s)", cfg.GeoIPDB, geoLookup.DatabaseType())
 		defer geoLookup.Close()
 	}
 

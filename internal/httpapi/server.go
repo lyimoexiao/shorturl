@@ -83,6 +83,7 @@ func (s *Server) Routes() http.Handler {
 		api.With(s.requireAuth).Delete("/api-keys/{id}", s.deleteAPIKey)
 		api.With(s.requireAuth).Get("/audit-logs", s.auditLogs)
 		api.With(s.requireAuth).Get("/access-logs", s.accessLogs)
+		api.With(s.requireAuth).Get("/geo/lookup", s.geoLookup)
 		api.With(s.requireAuth).Get("/stats", s.stats)
 		api.With(s.requireAuth).Get("/settings", s.settings)
 		api.With(s.requireAuth).Put("/settings", s.updateSettings)

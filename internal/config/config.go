@@ -29,13 +29,27 @@ func Load() Config {
 		ServerURL:       env("SERVER_URL", ""),
 		AdminUsername:   env("ADMIN_USERNAME", "admin"),
 		AdminPassword:   env("ADMIN_PASSWORD", "admin123456"),
-		GeoIPDB:         env("GEOIP_DB", filepath.Join(dataDir, "GeoLite2-Country.mmdb")),
+		GeoIPDB:         geoIPDBPath(dataDir),
 		PluginDir:       env("PLUGIN_DIR", filepath.Join(dataDir, "plugins")),
 		SecretKey:       env("SHORTURL_SECRET_KEY", ""),
 		SessionTTL:      durationHours(envInt("SESSION_TTL_HOURS", 24)),
 		AccessRetention: durationDays(envInt("ACCESS_RETENTION_DAYS", 90)),
 		AuditRetention:  durationDays(envInt("AUDIT_RETENTION_DAYS", 365)),
 	}
+}
+
+func geoIPDBPath(dataDir string) string {
+	if value := os.Getenv("GEOIP_DB"); value != "" {
+		return value
+	}
+	candidates := []string{"shorturl-geo.mmdb", "GeoLite2-City.mmdb", "GeoLite2-Country.mmdb"}
+	for _, name := range candidates {
+		path := filepath.Join(dataDir, name)
+		if _, err := os.Stat(path); err == nil {
+			return path
+		}
+	}
+	return filepath.Join(dataDir, "shorturl-geo.mmdb")
 }
 
 func env(key, fallback string) string {

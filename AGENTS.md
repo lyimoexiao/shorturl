@@ -11,13 +11,15 @@
 
 ## 项目基线
 
-- 后端：Go 1.23、chi、GORM、SQLite（WAL）、进程内 TTL 缓存、MaxMind GeoIP、Extism/Wazero WASM 插件运行时。
+- 后端：Go 1.23、chi、GORM、SQLite（WAL）、进程内 TTL 缓存、MaxMind GeoIP（支持 GeoLite2-City + GeoCN + GeoLite2-ASN 合并库）、Extism/Wazero WASM 插件运行时。
 - 前端：Vue 3、TypeScript、Vite、Element Plus、Pinia、Vue Router、Axios、ECharts。
 - 管理后台入口：`/admin/`；API 前缀：`/api`；短链跳转：`/{code}`。
 - 默认存储：`data/shorturl.db`（含运行时 `settings` 表）；默认缓存：进程内 TTL + LRU 缓存。
 - 前端 Lint：`@antfu/eslint-config`；后端格式与检查：`gofmt`、`go vet`、`go test`。
 - 许可证：MIT，见 `LICENSE`。
 - 远端：`origin`，分支：`main`。
+- 默认 Docker 镜像在构建期合并 GeoLite2-City（P3TERX `2026.12.16`）、GeoCN（`v26.4.19`）与 GeoLite2-ASN（P3TERX `2026.12.16`），中国大陆优先使用 GeoCN 并可精确到区县，同时提供 ASN、网络组织与 GeoCN 运营商；合并库只打包进 Docker 镜像，不提交 Git 或 Release 压缩包。
+- CI 位于 `.github/workflows/ci.yml`，推送 `v*` tag 触发 `.github/workflows/release.yml`，发布 GitHub Release 并推送 `ghcr.io/lyimoexiao/shorturl` 多架构镜像。
 - 官方插件仓库（已实现）：`https://github.com/lyimoexiao/shorturl-plugins`；首个官方插件 `official.openlist` 已实现，将 OpenList 文件路径解析为下载直链。主仓库保持 Go 1.23；插件模块使用 Go 1.24 构建 WASM（`//go:wasmexport`）。
 
 ## 不可擅自改变的产品决策
@@ -34,6 +36,8 @@
 - 所有管理列表页使用 `el-table` 并配置分页（总览的“最近短链”摘要表除外）；空状态使用 `el-empty`；操作列保持固定。
 - 短链列表使用 `el-switch` 作为启停状态，可直接快速切换。
 - 操作审计与访问记录显示序号，并按最新记录在前的倒序编号。
+- 访问记录的国家/地区字段统一展示为“国家地区”，同时保存国家地区代码/名称与省/直辖市、城市、区县；筛选支持国家地区、省、市、区县与其他条件组合查询。
+- 访问记录、操作审计和登录会话表格中的 IP 是可点击的 Element Plus 链接，点击后通过受保护的 `/api/geo/lookup?ip=...` 打开 `el-dialog`，用 `el-descriptions` 展示国家地区、省市区县、ASN、运营商、网络组织等信息；禁止在表格中堆砌归属字段或直接展示原始 JSON。
 - 操作审计必须显示操作用户；有操作详情时在操作列提供“查看详情”，点击后用 `el-dialog` + `el-descriptions` 展示，不把 JSON 堆在表格单元格里。
 - 用户删除必须真正落库并级联清理短链、访问记录、API Key 和会话；现存用户不得被显示成“已删除用户”。已删除用户的历史审计才使用 `已删除用户 #<id>` 兜底。
 - API Key 必须先撤销再删除；未撤销的密钥删除请求必须被拒绝。
@@ -60,6 +64,7 @@
 | 目录 | 职责 |
 | --- | --- |
 | `cmd/server` | 仅负责进程启动与依赖装配 |
+| `cmd/geomerge` | 构建期下载校验并合并 GeoLite2-City、GeoCN 与 GeoLite2-ASN（调用方为 Dockerfile）；不参与运行时导入 |
 | `internal/config` | 环境变量配置 |
 | `internal/model` | GORM 模型与持久化字段 |
 | `internal/store` | SQLite 打开、迁移、默认数据、清理任务 |
@@ -68,7 +73,7 @@
 | `internal/cache` | 进程内 TTL 缓存与状态统计 |
 | `internal/settings` | 运行时设置 key、默认值、范围/枚举校验与解析 |
 | `internal/plugin` | 插件 Manifest/包校验、密钥加密、宿主 HTTP、Extism 运行时、解析缓存与生命周期 |
-| `internal/geo` | MaxMind GeoIP 查询 |
+| `internal/geo` | 合并库与传统 MaxMind GeoLite2 查询（国家地区、省、市、区县、ASN、网络组织、运营商 ISP） |
 | `web/src/components` | Element Plus 页面与功能组件 |
 | `web/src/stores` | Pinia 状态层（会话、后台数据、主题） |
 | `web/src/router` | Vue Router 懒加载路由与权限守卫 |
@@ -96,11 +101,13 @@
 后端：
 
 ```bash
-gofmt -w cmd/server internal
+gofmt -w cmd internal
 go vet ./...
 go test ./...
 go test -race ./...
 ```
+
+如需本地验证合并库，可运行 `go run ./cmd/geomerge -out /tmp/shorturl-geo.mmdb`，临时下载的文件不要提交；Docker 构建会自动完成相同的合并流程。
 
 前端：
 
@@ -131,6 +138,7 @@ go test ./internal/openlist
   - `refactor: use right drawer for link form`
   - `docs: add agent development guides`
 - 不要提交 `web/dist`、`web/node_modules`、`data/`、环境文件或临时数据库。
+- 不要提交任何 `.mmdb`、GeoIP 合并库或下载的 GeoCN 数据文件。
 - 除非用户明确说只保留本地改动，完成验证后提交并推送到 `origin main`；推送前确认提交作者来自全局配置，工作区只包含预期文件。
 - 官方插件仓库也使用同一全局 Git 配置、单行 Conventional Commits 和 `main` 分支；不要提交 `plugin.wasm`、`dist/` 或临时 ZIP 包。
 
@@ -139,6 +147,7 @@ go test ./internal/openlist
 - 功能是否覆盖了完整路径，而不只是单个函数或单个按钮？
 - 是否保留了固定侧栏、中文 Element Plus、右侧短链 Drawer、分页、审计详情和主题切换位置等既有决策？
 - 是否没有滥用 `ElAlert`、没有手写基础表单控件、没有把 JSON 直接暴露给用户编辑？
+- 表格中的 IP 是否可点击并通过 `el-dialog` + `el-descriptions` 展示归属信息，包含 ASN、运营商与网络组织，且亮暗主题、加载与无数据状态正常？
 - 系统设置是否覆盖全部运行时配置、保存后立即生效并刷新 store；单链缓存 TTL 是否在新建/编辑和快速启停中保持正确？
 - 插件配置和目标表单是否由 Schema 驱动、密钥是否不回显且留空保持原值、管理员权限与成员可用是否在服务端校验？
 - 插件解析失败是否返回通用 503、解析 URL 是否复验、访问日志是否脱敏，插件变更是否清理运行时/解析缓存并重置 balancer？

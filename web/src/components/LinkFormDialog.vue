@@ -249,7 +249,7 @@ async function save() {
   }
   for (const [index, rule] of form.rules.entries()) {
     if (rule.type === 'geo' && !rule.country_code) {
-      ElMessage.warning(`请为规则 ${index + 1} 选择国家或地区`)
+      ElMessage.warning(`请为规则 ${index + 1} 选择国家地区`)
       return
     }
     if (rule.type !== 'geo' && !rule.pattern) {

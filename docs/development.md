@@ -15,7 +15,7 @@
                               │
                               ├── store（GORM / SQLite）
                               ├── cache（进程内 TTL）
-                              ├── geo（MaxMind GeoIP）
+                              ├── geo（合并 GeoIP / MaxMind .mmdb）
                               ├── balancer（目标选择与健康探测）
                               └── plugin（Extism WASM 宿主与目标解析）
 ```
@@ -35,7 +35,7 @@
 | HTTP 路由 | `github.com/go-chi/chi/v5` | 路由、中间件 |
 | ORM / 数据库 | GORM + `glebarez/sqlite` | 模型迁移与 SQLite |
 | 密码与令牌 | `golang.org/x/crypto/bcrypt`、SHA-256 | 密码与 token 摘要 |
-| GeoIP | `oschwald/maxminddb-golang` | `.mmdb` 国家查询 |
+| GeoIP | `oschwald/maxminddb-golang`、`maxmind/mmdbwriter` | 运行时读取合并库或 GeoLite2 `.mmdb`；`cmd/geomerge` 构建期合并地域、ASN 与运营商 |
 | 插件运行时 | `github.com/extism/go-sdk` + Wazero | 受控 WASM 插件 |
 | 并发去重 | `golang.org/x/sync/singleflight` | 同目标并发解析合并 |
 | 官方插件 | Go 1.24 + `github.com/extism/go-pdk` | OpenList 插件使用 `//go:wasmexport` 构建 WASM |
@@ -51,10 +51,11 @@
 
 ```text
 cmd/server/                 Go 入口，装配配置、数据库、GeoIP、缓存、插件服务和 HTTP 服务
+cmd/geomerge/               构建期下载、校验并合并 GeoLite2-City、GeoCN 与 GeoLite2-ASN 为精简 MMDB
 internal/balancer/          加权轮询、主备选择、HEAD/GET 健康探测及探测缓存
 internal/cache/             进程内 TTL 缓存、命中统计、前缀删除和清空
 internal/config/            环境变量与默认值
-internal/geo/               MaxMind 国家库读取
+internal/geo/               合并库与 MaxMind GeoLite2 国家地区读取（含省市区县、ASN、网络组织、ISP）
 internal/httpapi/           Routes、认证、用户、短链、插件、会话、缓存、日志、统计
 internal/model/             User、Session、Link、APIKey、AuditLog、AccessLog、Setting、Plugin
 internal/plugin/            Manifest、插件包、密钥加密、宿主 HTTP、WASM 运行时和服务
@@ -72,6 +73,7 @@ docs/                       开发文档和项目规范
 目录边界：
 
 - `cmd/server` 只做装配，不写业务逻辑。
+- `cmd/geomerge` 只负责构建期的 GeoIP 数据下载、校验与合并（GeoLite2-City、GeoCN、GeoLite2-ASN），不被运行时服务导入；运行时服务只依赖 `internal/geo` 的只读查询。
 - `internal/httpapi` 可以依赖 model/store/cache/geo/balancer/plugin，不反向依赖。
 - `internal/store` 不处理 HTTP；模型相关持久化、迁移和清理任务在此完成。
 - `internal/settings` 只定义设置 key、默认值、范围校验、枚举和解析，不依赖数据库或 HTTP。
@@ -91,7 +93,7 @@ docs/                       开发文档和项目规范
 2. 创建 `DATA_DIR`，通过 `store.Open` 打开 `shorturl.db` 并开启 WAL。
 3. `MigrateWithDefaults` 自动迁移 GORM 模型，并以 `internal/settings` 的默认值初始化 `settings` 表；`SESSION_TTL_HOURS`、`ACCESS_RETENTION_DAYS`、`AUDIT_RETENTION_DAYS` 环境变量只在对应设置尚未写入数据库时作为首次初始化默认值。
 4. `EnsureAdmin` 在用户表为空时创建初始管理员。
-5. `geo.Open` 加载 GeoIP 数据库；文件不存在时只记录日志并禁用 GeoIP 查询。
+5. `geo.Open` 加载 GeoIP 数据库；`GEOIP_DB` 未设置时按 `shorturl-geo.mmdb`、`GeoLite2-City.mmdb`、`GeoLite2-Country.mmdb` 顺序发现 `DATA_DIR` 下的文件；文件不存在时只记录日志并禁用 GeoIP 查询。Docker 镜像通过 `GEOIP_DB=/app/geo/shorturl-geo.mmdb` 固定使用构建期合并库。
 6. 启动时执行一次 `Cleanup`，并启动按 `cleanup_interval_hours`（默认 6 小时）运行的清理任务；保存该设置会重新计时。
 7. 创建 `cache.New(5 * time.Minute)`，构造 `httpapi.Server` 和 `balancer.Resolver`；`NewServer` 从数据库加载运行时设置并应用到缓存 TTL/容量和探测超时。
 8. `plugin.NewService` 初始化插件目录、密钥加密器和插件服务；初始化失败时只记录 `plugins disabled`，不阻塞静态短链服务启动。
@@ -123,7 +125,7 @@ docs/                       开发文档和项目规范
 | `Link` | `code` 唯一、`destination_url`、`routing_mode`、`targets_json`、`probe_*`、`cache_ttl_seconds`、`owner_id`、`rules_json` | 多目标、探测配置、规则以 JSON 文本保存，API 输出时解析为结构化字段；`cache_ttl_seconds` 为 0 表示跟随全局缓存 TTL |
 | `APIKey` | `name`、`key_hash`、`prefix`、`last_used_at`、`revoked_at` | 原始密钥只在创建响应中返回一次 |
 | `AuditLog` | `user_id`、`action`、`resource_type`、`resource_id`、`detail_json`、`ip` | 记录管理操作；读取时补充当前用户名 |
-| `AccessLog` | `link_id`、`code`、`status`、`target_url`、`ip`、`country_code`、`user_agent`、`referer`、`user_id` | 短链存在时的跳转结果（含 403、503）都会记录；无效短码 404 不记录 |
+| `AccessLog` | `link_id`、`code`、`status`、`target_url`、`ip`、`country_code`、`country_name`、`province`、`city`、`county`、`user_agent`、`referer`、`user_id` | 短链存在时的跳转结果（含 403、503）都会记录；无效短码 404 不记录；旧数据缺少新增地域字段时按空值读取 |
 | `Setting` | `key` 主键、`value` | 运行时系统设置的持久化键值；保存后由 `reloadRuntimeSettings` 刷新内存快照 |
 | `Plugin` | `id` 主键、`version`、`manifest_json`、`config_json`、`config_revision`、`enabled`、`member_usable`、`status`、`last_error` | 插件元数据、非敏感配置和状态；Manifest 与配置为 JSON 文本 |
 | `PluginSecret` | `plugin_id` 主键、`ciphertext`、`updated_at` | AES-256-GCM 加密后的插件密钥集合，与插件主表分开保存 |
@@ -219,10 +221,10 @@ docs/                       开发文档和项目规范
    - 写回缓存时使用单链 `cache_ttl_seconds`（大于 0 时），否则使用系统设置 `cache_ttl_seconds`。
 2. 短码不存在返回 404，不写访问记录。
 3. 短链停用或已过期返回 403，并记录访问。
-4. 获取请求国家（如已加载 GeoIP），先按优先级执行 GeoIP、UA、Referer 规则。任一 `deny` 规则命中或允许列表未命中时返回 403，不调用插件。
+4. 获取请求地域（如已加载 GeoIP，包含国家代码、国家名称、省/直辖市、城市、区县），先按优先级执行 GeoIP、UA、Referer 规则。任一 `deny` 规则命中或允许列表未命中时返回 403，不调用插件。
 5. 命中带合法静态 `target_url` 的最高优先级规则时直接 302 到该地址，并记录访问。
 6. 未命中覆盖规则时，使用 `balancer.SelectWithProbe` 从静态 URL / 插件目标中选择目标。插件目标在探测和最终跳转时调用插件解析，解析失败返回通用 503，不向访问者暴露上游错误。
-7. 目标被规则拒绝时返回 403；成功时使用 302 跳转，并记录状态码、IP、国家、UA、Referer、脱敏后的目标地址和时间。
+7. 目标被规则拒绝时返回 403；成功时使用 302 跳转，并记录状态码、IP、国家地区（国家 + 省/市/区县）、UA、Referer、脱敏后的目标地址和时间。
 8. 访问记录受 `access_log_enabled` 和 `access_log_sample_rate` 控制：关闭后不写记录，采样率小于 100 时按概率记录；无效短码 404 始终不写访问记录。
 
 目标校验：
@@ -235,14 +237,14 @@ docs/                       开发文档和项目规范
 - 自定义短码仅允许 `[A-Za-z0-9_-]`，长度 2–64；留空自动生成 `default_code_length`（默认 7）位随机短码。
 - 单链 `cache_ttl_seconds` 允许 0–86400；0 表示跟随全局默认缓存 TTL。
 
-### 6.3 GeoIP、UA 与 Referer 规则
+### 6.3 GeoIP 与地域数据、UA 与 Referer 规则
 
 规则结构见 `model.Rule`，接口与前端编辑器字段一致：
 
 - `type`: `geo`、`ua`、`ref`
 - `mode`: `allow` 或 `deny`（非 geo 规则）
 - `pattern`: UA/Referer 匹配内容；`/regex/` 形式按正则匹配，否则按大小写不敏感的包含匹配
-- `country_code`: ISO 国家代码（geo 规则）
+- `country_code`: ISO 国家/地区代码（geo 规则；匹配仍以两位代码为准）
 - `target_url`: 命中后可选覆盖的静态目标地址
 - `priority`: 数字越大优先级越高，使用稳定降序排序
 
@@ -254,6 +256,19 @@ docs/                       开发文档和项目规范
 - 规则先于插件解析执行，被规则拒绝的请求不会调用插件或 OpenList。
 - GeoIP、访问记录、审计和会话的客户端 IP 均使用同一 `client_ip_source` 配置（默认 `auto` 优先读取 `CF-Connecting-IP`、`X-Real-IP`、`X-Forwarded-For`，再回退到 `RemoteAddr`；可切换为仅直连地址、指定代理头或 `client_ip_header` 自定义请求头）。只有服务位于可信反向代理之后时才应信任代理头。
 - 未加载 GeoIP 数据库时，geo 规则不会命中，但服务仍可正常运行。
+
+GeoIP 数据格式与合并：
+
+- [`internal/geo`](../internal/geo/geo.go) 的 `Lookup` 返回 `Location{CountryCode, CountryName, Province, City, County, ASN, ASNOrganization, ISP}`。它同时兼容 `ShortURL-GeoIP` 精简合并库和传统 `GeoLite2-City` / `GeoLite2-Country` / `GeoLite2-ASN` 数据库；传统库读取嵌套 `country`、`subdivisions`、`city` 与顶层 `autonomous_system_number` / `autonomous_system_organization`，国家名优先 `zh-CN` 再回退 `en`，缺少 `country` 时回退 `registered_country`，`subdivisions[0]` 映射为省级、`subdivisions[1]` 映射为区县。
+- [`cmd/geomerge`](../cmd/geomerge/main.go) 是构建期工具：按 SHA-256 校验后下载/读取 `GeoLite2-City.mmdb`（默认 P3TERX `2026.12.16`）、`GeoLite2-ASN.mmdb`（同版本）、`GeoCN.mmdb`（默认 `v26.4.19`）和 GeoCN 的 `full.txt` 行政区划名称。先遍历 GeoLite2-City（跳过 IPv4 aliases）写入 `country_code`、`country_name`、`province`、`city`、`county`，再遍历 GeoCN 网络按 `division_code` 解析省/市/区县并写入 `isp`、覆盖对应网络，实现中国大陆优先；最后遍历 GeoLite2-ASN 网络，用顶层合并把 `asn`、`asn_organization` 叠加到已有记录，不覆盖此前的地域和 ISP 字段。
+- GeoCN 的 6 位行政区划编码按省级前两位 + 地市前四位 + 区县完整编码解析；直辖市保留省/市同名（如 `北京市 / 北京市 / 朝阳区`），省直辖县级行政区如济源市写入 `county`，港澳台按 `HK`/`MO`/`TW` 国家地区代码写入。GeoCN 仅提供到地市时区县留空，不伪造县级数据。
+- 合并库只打包进 Docker 镜像，不提交 `.mmdb`、下载的 `full.txt` 或临时数据库到 Git；GitHub Release 压缩包也不包含合并库。
+
+IP 归属查询：
+
+- `GET /api/geo/lookup` 需要登录，只接受单个 `ip` 查询参数（最长 64 字节，必须能被 `net.ParseIP` 解析），重复、缺失或非法值返回 400。
+- 未加载 GeoIP 数据库时返回 503；查询成功返回 `{ip, country_code, country_name, province, city, county, asn, asn_organization, isp}`，私有、保留或未覆盖地址允许返回 200 且归属字段为空。
+- 该接口只读取当前加载的只读 `.mmdb` 并规范化 IP 文本，不写数据库、不写访问记录、不要求管理员权限；访问记录、操作审计和登录会话中的 IP 表格链接均复用它。
 
 ### 6.4 多目标分发与健康探测
 
@@ -353,13 +368,14 @@ Manifest 与插件包：
   - 用户已删除：显示 `已删除用户 #<id>`。
   - 无用户信息：显示“系统”。
 - 访问记录按 `id DESC` 服务端分页并返回相同结构；插件解析成功后写入脱敏目标（query 值替换为 `***`），插件解析失败写入 503 且不写目标地址。
-- `GET /api/access-logs` 支持可选筛选参数并按 AND 组合：`code`（完整短码，2–64 位，区分大小写）、`status`（100–599）、`ip`（包含匹配）、`country_code`（两位 ISO 代码，输入不区分大小写）、`user_agent` / `referer`（包含匹配）、`start_time` / `end_time`（RFC3339，包含起止边界）。重复、空值或超长参数返回 400；`start_time` 晚于 `end_time` 返回 400；文本包含匹配会转义 SQLite `LIKE` 的 `%`、`_`、`\`。
+- `GET /api/access-logs` 支持可选筛选参数并按 AND 组合：`code`（完整短码，2–64 位，区分大小写）、`status`（100–599）、`ip`（包含匹配）、`country_code`（两位 ISO 国家地区代码，输入不区分大小写）、`province` / `city` / `county`（包含匹配，最长 128 字节）、`user_agent` / `referer`（包含匹配）、`start_time` / `end_time`（RFC3339，包含起止边界）。重复、空值或超长参数返回 400；`start_time` 晚于 `end_time` 返回 400；文本包含匹配会转义 SQLite `LIKE` 的 `%`、`_`、`\`。
 - `GET /api/audit-logs` 仅管理员可用，支持可选筛选参数并按 AND 组合：`user_id`（正整数，可筛选已删除用户的历史记录）、`action` / `resource_type`（精确匹配，最长 64 字节）、`resource_id`（包含匹配，最长 128 字节）、`ip`（包含匹配，最长 64 字节）、`start_time` / `end_time`（RFC3339，包含起止边界）。重复、空值、非法值、超长参数或起止时间倒置返回 400；包含匹配复用同一套 SQLite `LIKE` 通配符转义逻辑。
+- 访问记录、操作审计和登录会话表格中的 IP 使用 `el-button link type="primary"` 展示，点击后打开 `IPLookupDialog.vue`；弹窗通过 `el-descriptions` 展示 IP、国家地区、省/直辖市、城市、区县、ASN、运营商与网络组织，加载失败可重试，空归属使用 `el-text` 说明，不展示原始 JSON。
 - 成员访问记录和统计通过 `link_id IN (SELECT id FROM links WHERE owner_id = ?)` 子查询限制范围，不把全部短链 ID 拉入 Go 内存；`access_logs` 建立 `(link_id, id)` 复合索引，审计列表按主键倒序分页。
-- 筛选条件始终叠加成员范围；访问记录短码、状态和审计日志 `user_id` 等精确条件优先利用既有索引，时间范围利用 `created_at` 索引，包含匹配只扫描已缩小后的候选集，不为 IP、UA、Referer、资源 ID 模糊查询新增写放大索引。
+- 筛选条件始终叠加成员范围；访问记录短码、状态、国家地区代码和审计日志 `user_id` 等精确条件优先利用既有索引（`country_code` 建立索引），时间范围利用 `created_at` 索引，包含匹配只扫描已缩小后的候选集，不为 IP、省市区县名称、UA、Referer、资源 ID 模糊查询新增写放大索引。
 - 页码范围超出总页数时夹紧到最后一页，总数为 0 时返回 `page=1`；非法 `page` / `page_size` 返回 400；无数据时 `items` 必须是 `[]` 而不是 `null`。
 - `LogsView.vue` 按页懒加载访问记录/审计日志，不再预取最近 500 条；切换访问记录/操作审计、页码或每页条数都会重新请求，并丢弃过期响应，避免旧请求覆盖新结果。两类日志筛选区均放在卡片内容顶部、表格上方，使用 `el-form` + `FormInstance` + `:rules`，可通过卡片头部按钮配合 `ElCollapseTransition` 折叠/展开，折叠时显示已应用筛选条件数量，收起不会清空已应用条件，表格高度随展开状态调整：
-  - 访问记录：短码为 `el-select`（`filterable`、`clearable`、`allow-create`，选项来自当前短链接并用 `allow-create` 兼容历史已删除短码），状态为 `el-select`，IP、国家/地区、User-Agent、Referer 为 `el-input`，访问时间为 `el-date-picker` 的 `datetimerange`。
+  - 访问记录：短码为 `el-select`（`filterable`、`clearable`、`allow-create`，选项来自当前短链接并用 `allow-create` 兼容历史已删除短码），状态为 `el-select`，IP、国家地区、省/直辖市、城市、区县、User-Agent、Referer 为 `el-input`，访问时间为 `el-date-picker` 的 `datetimerange`；表格“国家地区”列展示 `国家名称 · 省 / 市 / 区县`，国家名称缺失时回退国家代码，历史记录仍兼容展示。
   - 操作审计：操作用户为 `el-select`（`filterable`、`clearable`，选项来自用户列表并补充当前页已删除用户），动作和资源类型为 `el-select`（`filterable`、`clearable`、`allow-create`，支持输入精确值），资源 ID 和 IP 为 `el-input`，操作时间为 `el-date-picker` 的 `datetimerange`。
   - 两类筛选各自保留表单与已应用条件；点击查询或重置后回到第 1 页，分页仍由服务端执行。
 - 统计接口返回总访问量、按 IP 去重访客数和访问量最高的短码列表。
@@ -419,8 +435,9 @@ Manifest 与插件包：
 | `POST /api/api-keys` | 已登录 | 创建密钥，原始值只返回一次 |
 | `POST /api/api-keys/{id}/revoke` | 已登录 | 撤销密钥 |
 | `DELETE /api/api-keys/{id}` | 已登录 | 仅允许删除已撤销密钥 |
-| `GET /api/access-logs` | 已登录 | 管理员全部，成员仅自己的短链；支持 `page` / `page_size` 服务端分页，以及 `code`、`status`、`ip`、`country_code`、`user_agent`、`referer`、`start_time`、`end_time` 组合筛选 |
+| `GET /api/access-logs` | 已登录 | 管理员全部，成员仅自己的短链；支持 `page` / `page_size` 服务端分页，以及 `code`、`status`、`ip`、`country_code`、`province`、`city`、`county`、`user_agent`、`referer`、`start_time`、`end_time` 组合筛选 |
 | `GET /api/audit-logs` | 管理员 | 支持 `page` / `page_size` 服务端分页，以及 `user_id`、`action`、`resource_type`、`resource_id`、`ip`、`start_time`、`end_time` 组合筛选 |
+| `GET /api/geo/lookup` | 已登录 | 单个 `ip` 查询参数；返回国家地区、省市区县、ASN、网络组织与运营商；未配置 GeoIP 时返回 503 |
 | `GET /api/stats` | 已登录 | 管理员全部，成员仅自己短链 |
 | `GET /api/settings` | 管理员 | 返回全部运行时设置（字符串键值 map） |
 | `PUT /api/settings` | 管理员 | 校验并更新设置，立即刷新缓存、探测、清理周期和访问/会话策略 |
@@ -500,8 +517,9 @@ Manifest 与插件包：
 | `PluginsView.vue` | 插件列表、安装/升级、配置 Drawer、测试、启停、清缓存、删除 |
 | `RuleEditor.vue` | GeoIP / UA / Referer 可视化规则编辑器 |
 | `ApiKeysView.vue` | API Key 列表、创建弹窗、一次性展示、撤销与删除 |
-| `LogsView.vue` | 访问记录与操作审计共用视图；服务端分页、倒序序号、审计详情弹窗、可折叠的多维组合筛选 |
-| `SessionsView.vue` | 查看有效会话和强制注销 |
+| `LogsView.vue` | 访问记录与操作审计共用视图；服务端分页、倒序序号、审计详情弹窗、可折叠的多维组合筛选（访问记录支持国家地区、省、市、区县组合查询） |
+| `IPLookupDialog.vue` | 可复用的 IP 归属信息弹窗；访问记录、操作审计和会话表格的 IP 点击后调用 `/api/geo/lookup`，以 `el-descriptions` 展示地域、ASN、运营商和网络组织 |
+| `SessionsView.vue` | 查看有效会话和强制注销；IP 可点击查看归属信息 |
 | `UsersView.vue` | 用户列表、新增/编辑弹窗、修改密码、删除 |
 | `CacheView.vue` | 缓存指标（含容量上限与 LRU 淘汰）、短链/插件解析条目表、刷新与清除 |
 | `SettingsView.vue` | 分区配置基础短链、缓存清理、探测默认值、访问会话安全与日志保留等全部运行时设置 |
@@ -525,7 +543,7 @@ Manifest 与插件包：
 
 - 每条规则是独立 `el-card`。
 - 可用 `el-dropdown` 添加 GeoIP、UA、Referer 规则。
-- 规则类型、匹配动作、优先级、国家、匹配内容全部使用 Element Plus 表单控件。
+- 规则类型、匹配动作、优先级、国家地区、匹配内容全部使用 Element Plus 表单控件。
 - 支持调整顺序和删除，请求时再序列化为 `rules`。
 
 ### 9.6 插件管理页
@@ -565,6 +583,12 @@ npm run dev
 go run ./cmd/server
 ```
 
+如需本地区县查询，可先生成合并库；`internal/config` 会按 `shorturl-geo.mmdb` → `GeoLite2-City.mmdb` → `GeoLite2-Country.mmdb` 顺序自动发现 `DATA_DIR` 下的数据库：
+
+```bash
+go run ./cmd/geomerge -out data/shorturl-geo.mmdb
+```
+
 注意：当前 `vite.config.ts` 同时把 `/admin` 代理到了 `8080`。在已经存在 `web/dist` 时，访问 `http://localhost:5173/admin/` 会返回 Go 提供的构建产物，而不是 Vite 的实时源码页面。验证前端改动时请先重新执行 `npm run build`，不要误以为 HMR 已更新页面；如果要调试 Vite 源码页面，应先确认请求实际命中哪一侧。
 
 官方 OpenList 插件在独立仓库构建：
@@ -587,13 +611,13 @@ npm run build
 `npm run build` 会先执行 `vue-tsc --noEmit`，再执行 Vite 构建。
 
 ```bash
-gofmt -w cmd/server internal
+gofmt -w cmd internal
 go vet ./...
 go test ./...
 go test -race ./...
 ```
 
-当前主仓库已覆盖插件 Manifest/包校验、密钥加密、URL 校验、出站安全、插件生命周期、缓存 TTL/前缀删除、负载均衡/插件探测和规则匹配的单元测试；OpenList 插件仓库包含 OpenList 逻辑单测。涉及插件运行时、HTTP、探测或缓存的改动还应结合官方插件 ZIP 做端到端验证。
+当前主仓库已覆盖 GeoIP 合并与查询（含区县、ASN、网络组织、ISP）、IP 归属接口鉴权与校验、访问记录地域筛选、插件 Manifest/包校验、密钥加密、URL 校验、出站安全、插件生命周期、缓存 TTL/前缀删除、负载均衡/插件探测和规则匹配的单元测试；OpenList 插件仓库包含 OpenList 逻辑单测。涉及插件运行时、HTTP、探测或缓存的改动还应结合官方插件 ZIP 做端到端验证。
 
 ### 10.3 浏览器验证清单
 
@@ -622,6 +646,14 @@ DATA_DIR=$(mktemp -d) go run ./cmd/server
 
 - 插件端到端测试可使用本地假 OpenList 服务；不要把真实 OpenList 凭据、会话 Cookie、API Key 或签名下载地址写入测试快照、日志或提交。
 - 测试完成后清理临时目录、临时插件运行进程和临时浏览器配置。
+
+### 10.5 Docker、CI 与发布
+
+- [`Dockerfile`](../Dockerfile) 使用多阶段构建：`geo-builder` 编译并运行 `cmd/geomerge`，按 SHA-256 校验并下载合并 GeoLite2-City（P3TERX `2026.12.16`）、GeoLite2-ASN（同版本）与 GeoCN（`v26.4.19` + `full.txt`），输出 `/out/geo/shorturl-geo.mmdb`；`web-builder` 执行 `npm ci && npm run build`；`server-builder` 交叉编译 Go 服务；运行镜像基于 Alpine，以非 root 用户运行，内置 `/app/geo/shorturl-geo.mmdb`、`/app/web/dist` 与 `/app/data`。
+- 运行时默认环境：`DATA_DIR=/app/data`、`GEOIP_DB=/app/geo/shorturl-geo.mmdb`、`LISTEN_ADDR=:8080`。镜像提供 `/health` 健康检查；持久化 SQLite、插件与密钥请挂载 `/app/data`。
+- 合并数据只存在 Docker 镜像中，不提交 Git，也不打进 Release 压缩包。更新 GeoIP 数据时可在构建时覆盖 `GEOLITE_CITY_URL` / `GEOLITE_CITY_SHA256`、`GEOLITE_ASN_URL` / `GEOLITE_ASN_SHA256`、`GEOCN_URL` / `GEOCN_SHA256`、`GEOCN_DIVISIONS_URL` / `GEOCN_DIVISIONS_SHA256` 构建参数。
+- [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 在推送 `main` 和 Pull Request 时运行：Go 格式检查、`go vet ./...`、`go test -race ./...`；前端 `npm ci`、`npm run lint`、`npm run build`；Docker 构建（单平台无推送）并启动容器验证 `/health`、`/admin/` 与 `ShortURL-GeoIP` 合并库加载日志。
+- [`.github/workflows/release.yml`](../.github/workflows/release.yml) 由 `v*` tag 触发：先生成 `linux/amd64`、`linux/arm64`、`darwin/amd64`、`darwin/arm64` 的 `shorturl_<version>_<os>_<arch>.tar.gz`、`checksums.txt` 并发布 GitHub Release；同时构建并推送多架构镜像到 `ghcr.io/<owner>/<repo>`，标签包含 `v<tag>`、`<version>`、`<major>.<minor>` 和 `latest`。首个发布版本为 `v0.0.1`。
 
 ## 11. 修改不同类型功能时的检查点
 
@@ -681,7 +713,7 @@ DATA_DIR=$(mktemp -d) go run ./cmd/server
 - 尚未实现插件签名校验、插件市场、自动更新、Go SDK、第三方插件开发者工具或 SQLite Outbox/Webhook。
 - OpenList 插件当前不支持 `/@s` 分享路径、受保护路径密码或 `forward_client_ip`；不含人工 OTP 的交互式 2FA 流程。
 - 插件密钥加密主密钥暂不支持在线轮换；更换 `SHORTURL_SECRET_KEY` 或 `secret.key` 会使既有密文无法解密，需要重新录入密钥。
-- 日志接口使用 `page` / `page_size` 服务端分页（`page_size` 最大 100），非常深的分页仍依赖 SQLite `OFFSET`，未提供游标分页；访问记录筛选中的 IP、User-Agent、Referer，以及操作审计筛选中的资源 ID、IP 为包含匹配，不做全文索引。
-- GeoIP 是可选的；没有 `.mmdb` 文件时，地域规则不会匹配。
+- 日志接口使用 `page` / `page_size` 服务端分页（`page_size` 最大 100），非常深的分页仍依赖 SQLite `OFFSET`，未提供游标分页；访问记录筛选中的 IP、省/直辖市、城市、区县、User-Agent、Referer，以及操作审计筛选中的资源 ID、IP 为包含匹配，不做全文索引。
+- GeoIP 是可选的；没有 `.mmdb` 文件时，地域规则不会匹配，IP 归属接口返回 503。合并库中中国大陆 IP 由 GeoCN 覆盖，精度取决于 GeoCN 是否提供区县；非中国大陆 IP 来自 GeoLite2-City，通常到国家、省级和城市，不保证有区县；ASN 与网络组织来自 GeoLite2-ASN，运营商 `isp` 仅在 GeoCN 有值时返回。默认合并库只随 Docker 镜像发布，Release 二进制压缩包不包含 GeoIP 数据。
 - 管理后台目前为简体中文界面，Element Plus 使用 `zhCn` locale。
 - 主题偏好保存在浏览器本地，不随账号跨设备同步。

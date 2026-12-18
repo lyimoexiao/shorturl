@@ -8,7 +8,8 @@ ShortURL 是一个基于 Go 和 Vue 3 的短链管理系统，默认使用 SQLit
 - 支持静态 URL、插件目标及两者混合的多目标分发
 - 支持加权轮询负载均衡、可选的负载均衡存活探测和主备健康探测切换
 - 支持配置探测正常状态码；插件目标探测会先解析直链再复用统一探测逻辑
-- 支持按国家 GeoIP 选择目标地址
+- 支持按国家/地区 GeoIP 选择目标地址，中国大陆优先使用 GeoCN，可精确到区县
+- 支持点击访问记录、操作审计和会话列表中的 IP，弹窗查看国家地区、省市区县、ASN、运营商和网络组织
 - 支持 UA 和 Referer 的 allow、deny 规则
 - 支持多用户、管理员和成员角色
 - 支持 Cookie 会话和 API Key 认证
@@ -17,22 +18,24 @@ ShortURL 是一个基于 Go 和 Vue 3 的短链管理系统，默认使用 SQLit
 - 支持进程内 TTL + LRU 缓存，可配置默认缓存 TTL、最大条目数和单链缓存 TTL
 - 支持受控 WASM 插件安装、升级、配置、测试、启停、缓存清理和卸载
 - 插件密码等项目使用 AES-256-GCM 加密保存，管理接口不回显密钥
-- 首个官方插件 OpenList 支持将文件路径解析为下载直链
+- 支持基于插件的动态跳转目标，将上游解析结果作为跳转地址
 - 支持亮色 / 暗色主题切换并保存偏好
 - 支持操作审计、访问记录和基础统计
-- 支持访问记录按短码、状态码、IP、国家/地区、User-Agent、Referer 和时间范围组合筛选
+- 支持访问记录按短码、状态码、IP、国家地区、省/直辖市、城市、区县、User-Agent、Referer 和时间范围组合筛选
 - 支持操作审计按操作用户、动作、资源类型、资源 ID、IP 和时间范围组合筛选；两类日志筛选表单均可折叠
 - 支持在“系统设置”中运行时配置短链、缓存、探测、访问日志、客户端 IP 来源（含自定义请求头）、会话、密码策略和日志保留时间
-- 支持 MaxMind `.mmdb` 国家库
+- 支持 MaxMind `.mmdb` 数据，以及 GeoLite2-City、GeoCN 与 GeoLite2-ASN 合并后的单库查询
+- 提供 GitHub Actions CI，并在 `v*` tag 发布时生成跨平台压缩包和推送 `ghcr.io` 多架构 Docker 镜像
 
 ## 目录
 
 ```text
 cmd/server              Go 服务入口
+cmd/geomerge            GeoLite2-City、GeoCN 与 GeoLite2-ASN 合并工具（构建期使用）
 internal/balancer       多目标负载均衡和主备健康探测
 internal/cache          进程内 TTL 缓存
 internal/config         环境配置
-internal/geo            GeoIP 查询
+internal/geo            合并库与 MaxMind GeoLite2 国家地区、ASN 和运营商查询
 internal/httpapi        HTTP 路由和处理器
 internal/model          GORM 数据模型
 internal/plugin         插件 Manifest、包校验、密钥加密、宿主能力、WASM 运行时与生命周期
@@ -49,30 +52,20 @@ AGENTS.md               Coding Agent 开发入口
 - [AGENTS.md](AGENTS.md)：Agent 必读入口与工作流程
 - [开发文档](docs/development.md)：架构、数据模型、运行流程与当前边界
 - [项目规范](docs/code-standards.md)：Element Plus、界面交互、分包、Git 与验证规范
-- [插件生态说明](docs/plugin-roadmap.md)：当前插件 ABI、宿主能力、OpenList 插件与后续路线
+- [插件生态说明](docs/plugin-roadmap.md)：当前插件 ABI、宿主能力与后续路线
 
-官方插件仓库：[lyimoexiao/shorturl-plugins](https://github.com/lyimoexiao/shorturl-plugins)，首个官方插件为 OpenList 动态下载直链插件（`official.openlist`）。
-
-## 插件目标与 OpenList
+## 插件目标
 
 插件运行在 Extism WASM 沙箱中，当前 ABI 为 `api_version = "1"`，同步目标解析导出 `target_resolve`，连接测试导出 `test_connection`。插件通过宿主提供的 `shorturl_http` 能力访问 Manifest 声明的受控域名，不直接获得数据库、文件系统、进程环境变量或浏览器 Cookie。
 
-OpenList 插件由 `shorturl-plugins` 仓库构建：
+在管理后台 `/admin/plugins` 上传兼容 ABI 的插件 ZIP 后：
 
-```bash
-git clone https://github.com/lyimoexiao/shorturl-plugins.git
-cd shorturl-plugins/plugins/openlist
-./scripts/package.sh
-```
-
-生成 `dist/official.openlist-<version>.zip` 后，在管理后台 `/admin/plugins` 上传安装，然后：
-
-1. 在“插件管理”中配置 OpenList 地址、服务账号、密码、请求超时和解析缓存 TTL。
-2. 若 OpenList 部署在本机或受信内网，显式开启“允许访问内网地址”；云元数据与 link-local 地址始终被拒绝。
+1. 在“插件管理”中按插件 Manifest 配置连接参数、密钥、请求超时和解析缓存 TTL。
+2. 如果上游服务部署在本机或受信内网，仅对明确受信的插件开启“允许访问内网地址”；云元数据与 link-local 地址始终被拒绝。
 3. 运行连接测试并启用插件；默认仅管理员可使用，可按插件开启“成员可用”。
-4. 在短链右侧 Drawer 中将目标类型切换为“插件目标”，选择 `official.openlist` 并填写以 `/` 开头的文件路径。
+4. 在短链右侧 Drawer 中将目标类型切换为“插件目标”，选择插件并填写插件声明的目标字段。
 
-访问短链时，ShortURL 先执行启停、过期、GeoIP、UA 和 Referer 规则，再解析插件目标，把 OpenList `data.raw_url` 经协议和主机校验后作为 302 跳转地址。访问记录只保存脱敏后的目标地址（query 值替换为 `***`），不记录 OpenList 密码、token 或签名原文；上游失败时访问者只收到通用 `503`。
+访问短链时，ShortURL 先执行启停、过期、GeoIP、UA 和 Referer 规则，再解析插件目标，把插件返回的地址经协议和主机校验后作为 302 跳转地址。访问记录只保存脱敏后的目标地址（query 值替换为 `***`），不记录插件密码、token 或签名原文；上游失败时访问者只收到通用 `503`。
 
 插件密钥由宿主加密保存。主密钥优先读取 `SHORTURL_SECRET_KEY`（32 字节，支持十六进制或 Base64），未配置时首次启动在 `DATA_DIR/secret.key` 生成 32 字节随机密钥（文件权限 `0600`）。备份或迁移数据目录时需同时保留该密钥，否则已保存的插件密码无法解密。
 
@@ -112,6 +105,41 @@ go run ./cmd/server
 
 构建后的前端由 Go 服务从 `/admin/` 提供，短链地址使用 `/{code}`。插件包通过管理后台“插件管理”上传，存放于 `PLUGIN_DIR`。
 
+## Docker 与 GeoIP 数据
+
+Docker 镜像采用多阶段构建，构建阶段会自动下载、校验并合并以下数据：
+
+- [P3TERX/GeoLite.mmdb `2026.12.16`](https://github.com/P3TERX/GeoLite.mmdb/releases/tag/2026.12.16) 的 `GeoLite2-City.mmdb`，提供全球国家、省级和城市数据。
+- [P3TERX/GeoLite.mmdb `2026.12.16`](https://github.com/P3TERX/GeoLite.mmdb/releases/tag/2026.12.16) 的 `GeoLite2-ASN.mmdb`，提供全球 ASN 编号与自治系统组织名称。
+- [ljxi/GeoCN](https://github.com/ljxi/GeoCN/releases)（默认 `v26.4.19`）的 `GeoCN.mmdb` 与行政区划名称 `full.txt`，中国大陆优先使用 GeoCN，能解析到区县时写入区县信息。
+
+合并工具位于 `cmd/geomerge`，会生成一个精简的 `ShortURL-GeoIP` MMDB，并在 Docker 镜像中固定为 `/app/geo/shorturl-geo.mmdb`（`GEOIP_DB=/app/geo/shorturl-geo.mmdb`）。合并流程先写入 GeoLite2-City 地域，再用 GeoCN 覆盖中国大陆的行政区划和运营商 `isp`，最后按网络范围把 GeoLite2-ASN 的 ASN 编号与网络组织合并到记录中。合并后的数据库只打包进 Docker 镜像，不提交到 Git，也不包含在 GitHub Release 压缩包中。
+
+```bash
+docker build -t shorturl:local .
+docker run -d --name shorturl -p 8080:8080 -v shorturl-data:/app/data shorturl:local
+```
+
+本地开发如需区县精度，可运行合并工具并把数据库放入数据目录，或通过 `GEOIP_DB` 指定路径：
+
+```bash
+go run ./cmd/geomerge -out data/shorturl-geo.mmdb
+```
+
+`GEOIP_DB` 未设置时按 `shorturl-geo.mmdb`、`GeoLite2-City.mmdb`、`GeoLite2-Country.mmdb` 顺序自动发现 `DATA_DIR` 下的文件。未加载数据库时服务仍可正常运行，GeoIP 规则不会命中。
+
+地域精度说明：
+
+- 中国大陆：优先采用 GeoCN 行政区划编码，覆盖到区县时保存并支持按区县查询；部分 IP 仅能定位到地市，此时区县为空。
+- 非中国大陆：来自 GeoLite2-City，通常包含国家、省级和城市；GeoIP 数据的二级行政区（如 `subdivisions[1]`）会作为区县兜底。
+- ASN、网络组织来自 GeoLite2-ASN；GeoCN 提供运营商时还会返回 `isp`（如“电信”“联通”）。私有、保留或数据库未覆盖的地址可能只返回 IP，不返回归属信息。
+- 访问记录同时保存 `country_code`、`country_name`、`province`、`city`、`county`；界面“国家地区”列合并展示国家与省/市/区县。
+- 管理后台访问记录、操作审计和登录会话表格中的 IP 可直接点击，通过 `GET /api/geo/lookup?ip=...` 在 `el-dialog` 中查看完整归属信息；该查询以当前加载的 GeoIP 合并库为准，不修改访问记录。
+
+GeoCN 的行政区划名称数据来自 [xiangyuecn/AreaCity-JsSpider-StatsGov](https://github.com/xiangyuecn/AreaCity-JsSpider-StatsGov)（MIT）；GeoLite2 数据的使用需遵守 MaxMind GeoLite 条款与署名要求。生产环境如对外提供地理统计服务，请自行确认数据许可适用范围。
+
+发布流程：`.github/workflows/ci.yml` 在推送到 `main` 与 Pull Request 时执行 Go 格式检查、`go vet`、`go test -race`、前端 lint/build，并构建和无推送验证 Docker 镜像；推送 `v*` tag 会触发 `.github/workflows/release.yml`，发布 GitHub Release 压缩包、校验和，并推送多架构镜像到 `ghcr.io/lyimoexiao/shorturl`（如 `v0.0.1`、`0.0.1`、`0.0`、`latest`）。
+
 ## 环境变量
 
 | 变量 | 默认值 | 说明 |
@@ -121,14 +149,14 @@ go run ./cmd/server
 | `SERVER_URL` | 空（按当前请求的协议与 Host 生成） | 生成短链时使用的外部地址回退值；管理后台“外部访问地址”为空时使用，仍为空则按当前请求的 Host 以及 `X-Forwarded-Proto` / `X-Forwarded-Host` 推导 |
 | `ADMIN_USERNAME` | `admin` | 首次启动创建的管理员用户名 |
 | `ADMIN_PASSWORD` | 内置初始值 | 首次启动创建的管理员密码 |
-| `GEOIP_DB` | `DATA_DIR/GeoLite2-Country.mmdb` | MaxMind 国家数据库路径 |
+| `GEOIP_DB` | 自动发现 `DATA_DIR/shorturl-geo.mmdb`、`DATA_DIR/GeoLite2-City.mmdb`、`DATA_DIR/GeoLite2-Country.mmdb` | 合并库或 MaxMind `.mmdb` 数据库路径；Docker 镜像固定使用内置合并库 |
 | `PLUGIN_DIR` | `DATA_DIR/plugins` | 已安装插件包存放目录 |
 | `SHORTURL_SECRET_KEY` | 空（使用 `DATA_DIR/secret.key`） | 插件密钥加密主密钥，32 字节十六进制或 Base64 |
 | `SESSION_TTL_HOURS` | `24` | 首次初始化写入数据库的登录会话默认时长；之后由“系统设置”覆盖 |
 | `ACCESS_RETENTION_DAYS` | `90` | 首次初始化写入数据库的访问记录默认保留天数；之后由“系统设置”覆盖 |
 | `AUDIT_RETENTION_DAYS` | `365` | 首次初始化写入数据库的审计日志默认保留天数；之后由“系统设置”覆盖 |
 
-主仓库 Go 模块基线为 Go 1.23。官方 OpenList 插件使用 Go 1.24 构建 WASM，以便使用 `//go:wasmexport` 导出 Extism 入口；构建插件需要 Go 1.24 或更高版本。
+主仓库 Go 模块基线为 Go 1.23。兼容插件可使用 Go 1.24 的 `//go:wasmexport` 构建 WASM；具体插件源码不放在主仓库中，构建插件需要 Go 1.24 或更高版本。
 
 ## 规则示例
 
@@ -175,8 +203,8 @@ go run ./cmd/server
 [
   {
     "type": "plugin",
-    "plugin_id": "official.openlist",
-    "config": { "path": "/downloads/demo.zip" },
+    "plugin_id": "example.download",
+    "config": { "path": "/files/demo.zip" },
     "weight": 1
   },
   {
@@ -219,8 +247,9 @@ go run ./cmd/server
 - `POST /api/api-keys`
 - `POST /api/api-keys/{id}/revoke`
 - `DELETE /api/api-keys/{id}`
-- `GET /api/access-logs`
+- `GET /api/access-logs`（支持 `province`、`city`、`county` 等地域组合筛选）
 - `GET /api/audit-logs`
+- `GET /api/geo/lookup?ip=...`（已登录，查询单个 IPv4/IPv6 的归属、ASN、运营商与网络组织；未加载 GeoIP 时返回 503）
 - `GET /api/stats`
 - `GET /api/settings`（管理员，返回全部运行时设置）
 - `PUT /api/settings`（管理员，校验并保存设置，立即刷新运行时缓存、探测和清理任务）

@@ -117,8 +117,8 @@ function ruleLabel(rule: Rule) {
           </el-form-item>
         </el-col>
         <el-col v-if="rule.type === 'geo'" :span="12">
-          <el-form-item label="国家或地区">
-            <el-select v-model="rule.country_code" filterable allow-create default-first-option style="width: 100%" placeholder="选择 ISO 国家代码">
+          <el-form-item label="国家地区">
+            <el-select v-model="rule.country_code" filterable allow-create default-first-option style="width: 100%" placeholder="选择 ISO 国家地区代码">
               <el-option v-for="country in countries" :key="country.value" :label="country.label + '（' + country.value + '）'" :value="country.value" />
             </el-select>
           </el-form-item>

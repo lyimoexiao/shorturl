@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"shorturl/internal/geo"
 	"shorturl/internal/model"
 	"shorturl/internal/plugin"
 	"shorturl/internal/settings"
@@ -228,21 +229,22 @@ func (s *Server) redirect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !link.Active || (link.ExpiresAt != nil && link.ExpiresAt.Before(time.Now())) {
-		country := s.requestCountry(r)
-		s.recordAccess(link, r, http.StatusForbidden, "", country)
+		location := s.requestLocation(r)
+		s.recordAccess(link, r, http.StatusForbidden, "", location)
 		http.Error(w, "link is unavailable", http.StatusForbidden)
 		return
 	}
 
-	country := s.requestCountry(r)
+	location := s.requestLocation(r)
+	country := location.CountryCode
 	ruleTarget, allowed := evaluateRules(link, r, country)
 	if !allowed {
-		s.recordAccess(link, r, http.StatusForbidden, "", country)
+		s.recordAccess(link, r, http.StatusForbidden, "", location)
 		http.Error(w, "link is unavailable", http.StatusForbidden)
 		return
 	}
 	if ruleTarget != "" {
-		s.recordAccess(link, r, http.StatusFound, ruleTarget, country)
+		s.recordAccess(link, r, http.StatusFound, ruleTarget, location)
 		http.Redirect(w, r, ruleTarget, http.StatusFound)
 		return
 	}
@@ -250,20 +252,20 @@ func (s *Server) redirect(w http.ResponseWriter, r *http.Request) {
 	ip := s.clientIP(r)
 	selected, err := s.selectBaseTarget(r.Context(), link, country, ip)
 	if err != nil {
-		s.recordAccess(link, r, http.StatusServiceUnavailable, "", country)
+		s.recordAccess(link, r, http.StatusServiceUnavailable, "", location)
 		http.Error(w, "link is unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	s.redirectToSelectedTarget(w, r, link, selected, country, ip)
+	s.redirectToSelectedTarget(w, r, link, selected, location, ip)
 }
 
-func (s *Server) redirectToSelectedTarget(w http.ResponseWriter, r *http.Request, link model.Link, selected model.RedirectTarget, country, ip string) {
+func (s *Server) redirectToSelectedTarget(w http.ResponseWriter, r *http.Request, link model.Link, selected model.RedirectTarget, location geo.Location, ip string) {
 	targetURL := selected.URL
 	loggedTarget := targetURL
 	if selected.Type == "plugin" {
-		resolution, err := s.resolvePluginTarget(r.Context(), selected, link, country, ip)
+		resolution, err := s.resolvePluginTarget(r.Context(), selected, link, location.CountryCode, ip)
 		if err != nil {
-			s.recordAccess(link, r, http.StatusServiceUnavailable, "", country)
+			s.recordAccess(link, r, http.StatusServiceUnavailable, "", location)
 			http.Error(w, "link is unavailable", http.StatusServiceUnavailable)
 			return
 		}
@@ -271,19 +273,19 @@ func (s *Server) redirectToSelectedTarget(w http.ResponseWriter, r *http.Request
 		loggedTarget = plugin.SanitizeURLForLog(targetURL)
 	}
 	if targetURL == "" {
-		s.recordAccess(link, r, http.StatusServiceUnavailable, "", country)
+		s.recordAccess(link, r, http.StatusServiceUnavailable, "", location)
 		http.Error(w, "link is unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	s.recordAccess(link, r, http.StatusFound, loggedTarget, country)
+	s.recordAccess(link, r, http.StatusFound, loggedTarget, location)
 	http.Redirect(w, r, targetURL, http.StatusFound)
 }
 
-func (s *Server) requestCountry(r *http.Request) string {
+func (s *Server) requestLocation(r *http.Request) geo.Location {
 	if s.geo == nil {
-		return ""
+		return geo.Location{}
 	}
-	return s.geo.Country(s.clientIP(r))
+	return s.geo.Lookup(s.clientIP(r))
 }
 
 func evaluateRules(link model.Link, r *http.Request, country string) (string, bool) {
@@ -340,7 +342,7 @@ func evaluateRules(link model.Link, r *http.Request, country string) (string, bo
 	return override, true
 }
 
-func (s *Server) recordAccess(link model.Link, r *http.Request, status int, target, country string) {
+func (s *Server) recordAccess(link model.Link, r *http.Request, status int, target string, location geo.Location) {
 	if !s.shouldRecordAccess() {
 		return
 	}
@@ -350,7 +352,11 @@ func (s *Server) recordAccess(link model.Link, r *http.Request, status int, targ
 		Status:      status,
 		TargetURL:   target,
 		IP:          s.clientIP(r),
-		CountryCode: country,
+		CountryCode: location.CountryCode,
+		CountryName: location.CountryName,
+		Province:    location.Province,
+		City:        location.City,
+		County:      location.County,
 		UserAgent:   r.UserAgent(),
 		Referer:     r.Referer(),
 		CreatedAt:   time.Now(),

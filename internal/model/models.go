@@ -67,7 +67,11 @@ type AccessLog struct {
 	Status      int       `json:"status"`
 	TargetURL   string    `json:"target_url,omitempty"`
 	IP          string    `gorm:"size:64" json:"ip,omitempty"`
-	CountryCode string    `gorm:"size:8" json:"country_code,omitempty"`
+	CountryCode string    `gorm:"size:8;index" json:"country_code,omitempty"`
+	CountryName string    `gorm:"size:128" json:"country_name,omitempty"`
+	Province    string    `gorm:"size:128" json:"province,omitempty"`
+	City        string    `gorm:"size:128" json:"city,omitempty"`
+	County      string    `gorm:"size:128" json:"county,omitempty"`
 	UserAgent   string    `gorm:"type:text" json:"user_agent,omitempty"`
 	Referer     string    `gorm:"type:text" json:"referer,omitempty"`
 	UserID      *uint     `gorm:"index" json:"user_id,omitempty"`

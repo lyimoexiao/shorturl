@@ -99,10 +99,26 @@ export interface AccessLog {
   target_url?: string
   ip?: string
   country_code?: string
+  country_name?: string
+  province?: string
+  city?: string
+  county?: string
   user_agent?: string
   referer?: string
   user_id?: number
   created_at: string
+}
+
+export interface IPAttribution {
+  ip: string
+  country_code?: string
+  country_name?: string
+  province?: string
+  city?: string
+  county?: string
+  asn?: number
+  asn_organization?: string
+  isp?: string
 }
 
 export interface AccessLogFilters {
@@ -110,6 +126,9 @@ export interface AccessLogFilters {
   status?: number
   ip?: string
   country_code?: string
+  province?: string
+  city?: string
+  county?: string
   user_agent?: string
   referer?: string
   start_time?: string

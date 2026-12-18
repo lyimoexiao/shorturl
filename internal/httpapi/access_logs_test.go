@@ -3,11 +3,13 @@ package httpapi
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
 
+	"shorturl/internal/geo"
 	"shorturl/internal/model"
 )
 
@@ -28,6 +30,9 @@ func TestAccessLogsFilters(t *testing.T) {
 			Status:      http.StatusFound,
 			IP:          "203.0.113.10",
 			CountryCode: "JP",
+			CountryName: "日本",
+			Province:    "东京都",
+			City:        "东京",
 			UserAgent:   "Mozilla/5.0 Chrome_Test",
 			Referer:     "https://example.com/100%real",
 			CreatedAt:   base,
@@ -38,6 +43,9 @@ func TestAccessLogsFilters(t *testing.T) {
 			Status:      http.StatusForbidden,
 			IP:          "203.0.113.11",
 			CountryCode: "US",
+			CountryName: "美国",
+			Province:    "加利福尼亚州",
+			City:        "洛杉矶",
 			UserAgent:   "curl/8.0",
 			Referer:     "https://denied.example/",
 			CreatedAt:   base.Add(time.Minute),
@@ -48,6 +56,10 @@ func TestAccessLogsFilters(t *testing.T) {
 			Status:      http.StatusServiceUnavailable,
 			IP:          "198.51.100.20",
 			CountryCode: "JP",
+			CountryName: "日本",
+			Province:    "大阪府",
+			City:        "大阪市",
+			County:      "北区",
 			UserAgent:   "OpenList Client",
 			Referer:     "https://app.example/path",
 			CreatedAt:   base.Add(2 * time.Minute),
@@ -58,6 +70,9 @@ func TestAccessLogsFilters(t *testing.T) {
 			Status:      http.StatusFound,
 			IP:          "203.0.113.10",
 			CountryCode: "JP",
+			CountryName: "日本",
+			Province:    "东京都",
+			City:        "东京",
 			UserAgent:   "Mozilla/5.0 Chrome_Test",
 			Referer:     "https://example.com/100%real",
 			CreatedAt:   base.Add(3 * time.Minute),
@@ -68,6 +83,9 @@ func TestAccessLogsFilters(t *testing.T) {
 			Status:      http.StatusForbidden,
 			IP:          "192.0.2.5",
 			CountryCode: "DE",
+			CountryName: "德国",
+			Province:    "柏林州",
+			City:        "柏林",
 			UserAgent:   "curl/8.0",
 			Referer:     "https://denied.example/",
 			CreatedAt:   base.Add(4 * time.Minute),
@@ -94,6 +112,17 @@ func TestAccessLogsFilters(t *testing.T) {
 		{name: "member ip substring filter", user: owner, params: url.Values{"ip": {"203.0.113"}}, wantTotal: 2},
 		{name: "country code is normalized", user: admin, params: url.Values{"country_code": {"jp"}}, wantTotal: 3},
 		{name: "member country code filter", user: owner, params: url.Values{"country_code": {"jp"}}, wantTotal: 2},
+		{name: "province substring filter", user: admin, params: url.Values{"province": {"东京"}}, wantTotal: 2},
+		{name: "member province filter", user: owner, params: url.Values{"province": {"东京"}}, wantTotal: 1},
+		{name: "city substring filter", user: admin, params: url.Values{"city": {"洛杉矶"}}, wantTotal: 1},
+		{name: "county substring filter", user: admin, params: url.Values{"county": {"北区"}}, wantTotal: 1},
+		{name: "member county filter", user: owner, params: url.Values{"county": {"北区"}}, wantTotal: 1},
+		{
+			name:      "region hierarchy filter",
+			user:      admin,
+			params:    url.Values{"country_code": {"JP"}, "province": {"大阪"}, "city": {"大阪"}, "county": {"北区"}},
+			wantTotal: 1,
+		},
 		{name: "user agent substring is case insensitive", user: admin, params: url.Values{"user_agent": {"chrome_test"}}, wantTotal: 2},
 		{name: "member user agent filter", user: owner, params: url.Values{"user_agent": {"chrome_test"}}, wantTotal: 1},
 		{name: "referer filter", user: admin, params: url.Values{"referer": {"100%real"}}, wantTotal: 2},
@@ -129,6 +158,8 @@ func TestAccessLogsFilters(t *testing.T) {
 				"status":       {"302"},
 				"ip":           {"203.0.113.10"},
 				"country_code": {"jp"},
+				"province":     {"东京"},
+				"city":         {"东京"},
 				"user_agent":   {"mozilla"},
 				"referer":      {"example.com"},
 				"start_time":   {base.UTC().Format(time.RFC3339)},
@@ -164,10 +195,10 @@ func TestAccessLogsEscapesLikeWildcards(t *testing.T) {
 	admin := createTestUser(t, db, "admin", "admin")
 	link := createTestLink(t, db, "wild", admin.ID)
 	logs := []model.AccessLog{
-		{LinkID: link.ID, Code: link.Code, Status: http.StatusFound, Referer: `https://example.com/percent%literal`},
-		{LinkID: link.ID, Code: link.Code, Status: http.StatusFound, Referer: `https://example.com/percentXliteral`},
-		{LinkID: link.ID, Code: link.Code, Status: http.StatusFound, Referer: `https://example.com/under_score`},
-		{LinkID: link.ID, Code: link.Code, Status: http.StatusFound, Referer: `https://example.com/underXscore`},
+		{LinkID: link.ID, Code: link.Code, Status: http.StatusFound, County: "朝阳%区", Referer: `https://example.com/percent%literal`},
+		{LinkID: link.ID, Code: link.Code, Status: http.StatusFound, County: "朝阳X区", Referer: `https://example.com/percentXliteral`},
+		{LinkID: link.ID, Code: link.Code, Status: http.StatusFound, County: "under_score县", Referer: `https://example.com/under_score`},
+		{LinkID: link.ID, Code: link.Code, Status: http.StatusFound, County: "underXscore县", Referer: `https://example.com/underXscore`},
 		{LinkID: link.ID, Code: link.Code, Status: http.StatusFound, Referer: `https://example.com/back\slash`},
 		{LinkID: link.ID, Code: link.Code, Status: http.StatusFound, Referer: `https://example.com/backslash`},
 	}
@@ -177,15 +208,18 @@ func TestAccessLogsEscapesLikeWildcards(t *testing.T) {
 
 	for _, testCase := range []struct {
 		name   string
+		key    string
 		value  string
 		wantID uint
 	}{
-		{name: "percent", value: "%literal", wantID: logs[0].ID},
-		{name: "underscore", value: "under_score", wantID: logs[2].ID},
-		{name: "backslash", value: `back\slash`, wantID: logs[4].ID},
+		{name: "percent in referer", key: "referer", value: "%literal", wantID: logs[0].ID},
+		{name: "underscore in referer", key: "referer", value: "under_score", wantID: logs[2].ID},
+		{name: "backslash in referer", key: "referer", value: `back\slash`, wantID: logs[4].ID},
+		{name: "percent in county", key: "county", value: "%区", wantID: logs[0].ID},
+		{name: "underscore in county", key: "county", value: "under_score", wantID: logs[2].ID},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			response := fetchAccessLogs(t, server, admin, url.Values{"referer": {testCase.value}})
+			response := fetchAccessLogs(t, server, admin, url.Values{testCase.key: {testCase.value}})
 			if response.Total != 1 || len(response.Items) != 1 || response.Items[0].ID != testCase.wantID {
 				t.Fatalf("expected only log %d, got %+v", testCase.wantID, response.Items)
 			}
@@ -240,6 +274,34 @@ func TestAccessLogsFilterPagination(t *testing.T) {
 	}
 }
 
+func TestRecordAccessStoresGeoLocation(t *testing.T) {
+	server := newTestServer(t)
+	db := server.store.DB
+	admin := createTestUser(t, db, "admin", "admin")
+	link := createTestLink(t, db, "geo-log", admin.ID)
+	request := httptest.NewRequest(http.MethodGet, "/geo-log", nil)
+	request.RemoteAddr = "203.0.113.10:4321"
+
+	server.recordAccess(link, request, http.StatusFound, "https://example.com", geo.Location{
+		CountryCode: "CN",
+		CountryName: "中国",
+		Province:    "浙江省",
+		City:        "杭州市",
+		County:      "西湖区",
+	})
+
+	var entry model.AccessLog
+	if err := db.Where("link_id = ?", link.ID).First(&entry).Error; err != nil {
+		t.Fatalf("load access log: %v", err)
+	}
+	if entry.CountryCode != "CN" || entry.CountryName != "中国" || entry.Province != "浙江省" || entry.City != "杭州市" || entry.County != "西湖区" {
+		t.Fatalf("unexpected stored geo location: %+v", entry)
+	}
+	if entry.IP != "203.0.113.10" {
+		t.Fatalf("unexpected stored IP: %q", entry.IP)
+	}
+}
+
 func TestAccessLogsRejectsInvalidFilters(t *testing.T) {
 	server := newTestServer(t)
 	admin := createTestUser(t, server.store.DB, "admin", "admin")
@@ -265,6 +327,10 @@ func TestAccessLogsRejectsInvalidFilters(t *testing.T) {
 		{name: "long country code", params: url.Values{"country_code": {"CHN"}}},
 		{name: "non letter country code", params: url.Values{"country_code": {"C1"}}},
 		{name: "empty country code", params: url.Values{"country_code": {""}}},
+		{name: "long province", params: url.Values{"province": {strings.Repeat("a", maxAccessLogRegionFilterLength+1)}}},
+		{name: "empty province", params: url.Values{"province": {""}}},
+		{name: "duplicate city", params: url.Values{"city": {"杭州", "东京"}}},
+		{name: "blank county", params: url.Values{"county": {"   "}}},
 		{name: "long user agent", params: url.Values{"user_agent": {strings.Repeat("a", maxAccessLogUserAgentFilterLength+1)}}},
 		{name: "long referer", params: url.Values{"referer": {strings.Repeat("a", maxAccessLogRefererFilterLength+1)}}},
 		{name: "invalid start time", params: url.Values{"start_time": {"yesterday"}}},
