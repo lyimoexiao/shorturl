@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Link, Lock, User } from '@element-plus/icons-vue'
 import { reactive, ref } from 'vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { useRouter } from 'vue-router'
@@ -14,28 +15,40 @@ const rules: FormRules = {
 }
 
 async function submit() {
+  if (session.loading) return
   if (!await formRef.value?.validate().catch(() => false)) return
   try {
     await session.login(form.username, form.password)
     await router.push({ name: 'overview' })
-  } catch {
-    ElMessage.error('用户名或密码错误')
+  } catch (error: any) {
+    const message = error?.response?.data?.error
+    ElMessage.error(message === 'invalid credentials' ? '用户名或密码错误' : message || '登录失败，请稍后重试')
   }
 }
 </script>
 
 <template>
   <main class="login-page">
-    <el-card class="login-card" shadow="never">
-      <div class="login-brand"><span class="brand-mark">SU</span><span><strong>ShortURL</strong><small>Control Plane</small></span></div>
-      <el-divider />
-      <el-text type="info" size="small">SHORTURL CONTROL PLANE</el-text>
-      <h1>短链管理后台</h1>
-      <p class="login-description">集中管理短链、访问规则与审计数据</p>
-      <el-form ref="formRef" :model="form" :rules="rules" label-position="top" status-icon scroll-to-error @submit.prevent="submit">
-        <el-form-item label="用户名" prop="username"><el-input v-model="form.username" autocomplete="username" /></el-form-item>
-        <el-form-item label="密码" prop="password"><el-input v-model="form.password" type="password" show-password autocomplete="current-password" @keyup.enter="submit" /></el-form-item>
-        <el-button type="primary" native-type="submit" :loading="session.loading" class="login-submit">登录后台</el-button>
+    <el-card class="login-card" shadow="always">
+      <template #header>
+        <div class="login-header">
+          <el-avatar :size="44" :icon="Link" class="login-logo" />
+          <div class="login-title">
+            <h1>ShortURL</h1>
+            <el-text type="info" size="small">短链管理后台</el-text>
+          </div>
+        </div>
+      </template>
+      <el-form ref="formRef" :model="form" :rules="rules" label-position="top" size="large" status-icon scroll-to-error @submit.prevent="submit">
+        <el-form-item label="用户名" prop="username">
+          <el-input v-model="form.username" :prefix-icon="User" placeholder="请输入用户名" clearable autocomplete="username" />
+        </el-form-item>
+        <el-form-item label="密码" prop="password">
+          <el-input v-model="form.password" :prefix-icon="Lock" type="password" show-password placeholder="请输入密码" autocomplete="current-password" />
+        </el-form-item>
+        <el-form-item class="login-actions">
+          <el-button type="primary" native-type="submit" :loading="session.loading" class="login-submit">登录</el-button>
+        </el-form-item>
       </el-form>
     </el-card>
   </main>
