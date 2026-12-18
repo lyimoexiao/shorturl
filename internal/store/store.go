@@ -10,11 +10,14 @@ import (
 	"github.com/glebarez/sqlite"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"shorturl/internal/model"
+	"shorturl/internal/settings"
 )
 
 type Store struct {
-	DB *gorm.DB
+	DB          *gorm.DB
+	cleanupWake chan struct{}
 }
 
 func Open(path string) (*Store, error) {
@@ -25,24 +28,56 @@ func Open(path string) (*Store, error) {
 	if err := database.Exec("PRAGMA journal_mode=WAL").Error; err != nil {
 		return nil, fmt.Errorf("enable sqlite wal: %w", err)
 	}
-	return &Store{DB: database}, nil
+	return &Store{DB: database, cleanupWake: make(chan struct{}, 1)}, nil
 }
 
 func (s *Store) Migrate() error {
+	return s.MigrateWithDefaults(nil)
+}
+
+func (s *Store) MigrateWithDefaults(overrides map[string]string) error {
 	if err := s.DB.AutoMigrate(&model.User{}, &model.Session{}, &model.Link{}, &model.APIKey{}, &model.AuditLog{}, &model.AccessLog{}, &model.Setting{}, &model.Plugin{}, &model.PluginSecret{}); err != nil {
 		return err
 	}
-	defaults := []model.Setting{
-		{Key: "access_retention_days", Value: "90"},
-		{Key: "audit_retention_days", Value: "365"},
-		{Key: "session_ttl_hours", Value: "24"},
+	defaults := settings.Defaults()
+	for key, value := range overrides {
+		if _, known := defaults[key]; known && value != "" {
+			defaults[key] = value
+		}
 	}
-	for _, setting := range defaults {
+	for key, value := range defaults {
+		setting := model.Setting{Key: key, Value: value}
 		if err := s.DB.Where("key = ?", setting.Key).FirstOrCreate(&setting).Error; err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (s *Store) AllSettings() (map[string]string, error) {
+	var rows []model.Setting
+	if err := s.DB.Order("key ASC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	result := make(map[string]string, len(rows))
+	for _, row := range rows {
+		result[row.Key] = row.Value
+	}
+	return result, nil
+}
+
+func (s *Store) SetSettings(values map[string]string) error {
+	return s.DB.Transaction(func(tx *gorm.DB) error {
+		for key, value := range values {
+			if err := tx.Clauses(clause.OnConflict{
+				Columns:   []clause.Column{{Name: "key"}},
+				DoUpdates: clause.AssignmentColumns([]string{"value"}),
+			}).Create(&model.Setting{Key: key, Value: value}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (s *Store) EnsureAdmin(username, password string) error {
@@ -61,8 +96,8 @@ func (s *Store) EnsureAdmin(username, password string) error {
 }
 
 func (s *Store) Cleanup(ctx context.Context) error {
-	accessRetention := s.SettingInt("access_retention_days", 90)
-	auditRetention := s.SettingInt("audit_retention_days", 365)
+	accessRetention := s.SettingInt(settings.AccessRetentionDays, 90)
+	auditRetention := s.SettingInt(settings.AuditRetentionDays, 365)
 	accessBefore := time.Now().AddDate(0, 0, -accessRetention)
 	auditBefore := time.Now().AddDate(0, 0, -auditRetention)
 	if err := s.DB.WithContext(ctx).Where("created_at < ?", accessBefore).Delete(&model.AccessLog{}).Error; err != nil {
@@ -75,18 +110,49 @@ func (s *Store) Cleanup(ctx context.Context) error {
 }
 
 func (s *Store) StartCleanupLoop(ctx context.Context) {
-	ticker := time.NewTicker(6 * time.Hour)
-	defer ticker.Stop()
+	timer := time.NewTimer(s.cleanupInterval())
+	defer timer.Stop()
 	for {
 		select {
-		case <-ticker.C:
+		case <-timer.C:
 			if err := s.Cleanup(ctx); err != nil {
 				fmt.Printf("cleanup failed: %v\n", err)
 			}
+			timer.Reset(s.cleanupInterval())
+		case <-s.cleanupWake:
+			resetTimer(timer, s.cleanupInterval())
 		case <-ctx.Done():
 			return
 		}
 	}
+}
+
+func (s *Store) cleanupInterval() time.Duration {
+	hours := s.SettingInt(settings.CleanupIntervalHours, 6)
+	if hours < 1 || hours > 168 {
+		hours = 6
+	}
+	return time.Duration(hours) * time.Hour
+}
+
+func (s *Store) NotifyCleanupScheduleChanged() {
+	if s.cleanupWake == nil {
+		return
+	}
+	select {
+	case s.cleanupWake <- struct{}{}:
+	default:
+	}
+}
+
+func resetTimer(timer *time.Timer, duration time.Duration) {
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
+		}
+	}
+	timer.Reset(duration)
 }
 
 func (s *Store) SettingInt(key string, fallback int) int {

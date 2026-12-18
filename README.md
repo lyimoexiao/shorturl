@@ -14,6 +14,7 @@ ShortURL 是一个基于 Go 和 Vue 3 的短链管理系统，默认使用 SQLit
 - 支持 Cookie 会话和 API Key 认证
 - 支持查看已登录会话和强制注销
 - 支持查看缓存命中状态并清除短链缓存、插件解析缓存和探测状态
+- 支持进程内 TTL + LRU 缓存，可配置默认缓存 TTL、最大条目数和单链缓存 TTL
 - 支持受控 WASM 插件安装、升级、配置、测试、启停、缓存清理和卸载
 - 插件密码等项目使用 AES-256-GCM 加密保存，管理接口不回显密钥
 - 首个官方插件 OpenList 支持将文件路径解析为下载直链
@@ -21,7 +22,7 @@ ShortURL 是一个基于 Go 和 Vue 3 的短链管理系统，默认使用 SQLit
 - 支持操作审计、访问记录和基础统计
 - 支持访问记录按短码、状态码、IP、国家/地区、User-Agent、Referer 和时间范围组合筛选
 - 支持操作审计按操作用户、动作、资源类型、资源 ID、IP 和时间范围组合筛选；两类日志筛选表单均可折叠
-- 支持访问记录、审计日志和登录会话的保留时间配置
+- 支持在“系统设置”中运行时配置短链、缓存、探测、访问日志、客户端 IP 来源（含自定义请求头）、会话、密码策略和日志保留时间
 - 支持 MaxMind `.mmdb` 国家库
 
 ## 目录
@@ -95,6 +96,8 @@ go run ./cmd/server
 
 开发环境通过 Vite 代理访问时，`/api` 代理会把 Host 指向 `http://localhost:8080`，短链地址默认使用该地址。生产环境或反向代理环境下，未设置 `SERVER_URL` 时会根据当前请求的协议与 Host 生成，并识别 `X-Forwarded-Proto` 与 `X-Forwarded-Host`；如需固定公网域名，可显式配置 `SERVER_URL`。
 
+运行时的“外部访问地址”在管理后台“系统设置”中配置后优先于环境变量；该设置为空时回退到 `SERVER_URL` 环境变量，仍为空时按当前请求推导。其余环境变量中的会话时长、日志保留天数等仅作为首次初始化的数据库默认值，之后以管理后台“系统设置”保存的值为准。
+
 首次启动会创建管理员账户。默认用户名为 `admin`，默认密码由 `ADMIN_PASSWORD` 提供。生产环境应显式设置该变量。
 
 ## 生产构建
@@ -115,15 +118,15 @@ go run ./cmd/server
 | --- | --- | --- |
 | `LISTEN_ADDR` | `:8080` | Go 服务监听地址 |
 | `DATA_DIR` | `./data` | SQLite、默认插件目录和自动密钥文件目录 |
-| `SERVER_URL` | 空（按当前请求的协议与 Host 生成） | 生成短链时使用的外部地址；未设置时使用请求 Host，并识别 `X-Forwarded-Proto` / `X-Forwarded-Host` |
+| `SERVER_URL` | 空（按当前请求的协议与 Host 生成） | 生成短链时使用的外部地址回退值；管理后台“外部访问地址”为空时使用，仍为空则按当前请求的 Host 以及 `X-Forwarded-Proto` / `X-Forwarded-Host` 推导 |
 | `ADMIN_USERNAME` | `admin` | 首次启动创建的管理员用户名 |
 | `ADMIN_PASSWORD` | 内置初始值 | 首次启动创建的管理员密码 |
 | `GEOIP_DB` | `DATA_DIR/GeoLite2-Country.mmdb` | MaxMind 国家数据库路径 |
 | `PLUGIN_DIR` | `DATA_DIR/plugins` | 已安装插件包存放目录 |
 | `SHORTURL_SECRET_KEY` | 空（使用 `DATA_DIR/secret.key`） | 插件密钥加密主密钥，32 字节十六进制或 Base64 |
-| `SESSION_TTL_HOURS` | `24` | 登录会话默认时长 |
-| `ACCESS_RETENTION_DAYS` | `90` | 访问记录默认保留天数 |
-| `AUDIT_RETENTION_DAYS` | `365` | 审计日志默认保留天数 |
+| `SESSION_TTL_HOURS` | `24` | 首次初始化写入数据库的登录会话默认时长；之后由“系统设置”覆盖 |
+| `ACCESS_RETENTION_DAYS` | `90` | 首次初始化写入数据库的访问记录默认保留天数；之后由“系统设置”覆盖 |
+| `AUDIT_RETENTION_DAYS` | `365` | 首次初始化写入数据库的审计日志默认保留天数；之后由“系统设置”覆盖 |
 
 主仓库 Go 模块基线为 Go 1.23。官方 OpenList 插件使用 Go 1.24 构建 WASM，以便使用 `//go:wasmexport` 导出 Extism 入口；构建插件需要 Go 1.24 或更高版本。
 
@@ -164,7 +167,7 @@ go run ./cmd/server
 - `round_robin`：按 `weight` 加权轮询多个目标；设置 `probe_enabled: true` 后开启存活探测，仅向健康目标分发，全部异常时回退到正常轮询
 - `failover`：按目标顺序做 HTTP 健康探测，优先使用第一个可用目标；探测默认开启
 
-静态目标与插件目标可以混合使用。负载均衡存活探测和主备探测均使用 `probe_interval_seconds` 控制探测间隔，使用 `probe_status_codes` 配置正常状态码（留空默认 200-399）。探测插件目标时先通过解析缓存取得最终 URL，再复用 `HEAD` / 带 `Range` 的 `GET` 探测流程。
+静态目标与插件目标可以混合使用。负载均衡存活探测和主备探测均使用 `probe_interval_seconds` 控制探测间隔，使用 `probe_status_codes` 配置正常状态码（留空时回退到“系统设置”的默认正常状态码，默认 200-399）。探测插件目标时先通过解析缓存取得最终 URL，再复用 `HEAD` / 带 `Range` 的 `GET` 探测流程。正常状态码、探测间隔和探测超时的全局默认值可在“系统设置”中调整。
 
 `targets` 示例：
 
@@ -185,6 +188,17 @@ go run ./cmd/server
 ```
 
 未命中 GeoIP、UA 或 Referer 规则时使用多目标分发结果，命中带 `target_url` 的规则时以规则指定的目标为准。
+
+## 系统设置
+
+管理员可在 `/admin/settings` 中调整以下配置，保存后立即应用到运行时并记录操作审计：
+
+- 基础与短链：`server_url`、`default_code_length`（4-16，默认 7）、`stats_top_links_limit`（5-50，默认 10）
+- 缓存与清理：`cache_ttl_seconds`（30-86400，默认 300）、`cache_max_entries`（0-1000000，默认 10000，0 表示不限）、`cleanup_interval_hours`（1-168，默认 6）
+- 健康探测：`default_probe_interval_seconds`（1-3600，默认 30）、`probe_timeout_ms`（500-10000，默认 2000）、`default_probe_status_codes`（留空默认 200-399）
+- 访问、会话与安全：`access_log_enabled`、`access_log_sample_rate`（1-100，默认 100）、`client_ip_source`（`auto` / `remote` / `cf_connecting_ip` / `x_real_ip` / `x_forwarded_for` / `custom`）、`client_ip_header`（选择 `custom` 时必填的合法 HTTP 请求头名称，最长 64 字符）、`session_ttl_hours`（1-720，默认 24）、`session_sliding_ttl`、密码最小长度（8-64，默认 8）、`access_retention_days`（1-3650，默认 90）、`audit_retention_days`（1-3650，默认 365）
+
+缓存容量不足时优先清理过期条目，再按 LRU 淘汰最久未使用的条目；缓存页显示当前上限与淘汰次数。每个短链可在新建/编辑 Drawer 中单独设置缓存 TTL（0 表示跟随全局默认，范围 0-86400 秒），在跳转时会覆盖全局默认 TTL。
 
 ## API
 
@@ -208,8 +222,8 @@ go run ./cmd/server
 - `GET /api/access-logs`
 - `GET /api/audit-logs`
 - `GET /api/stats`
-- `GET /api/settings`
-- `PUT /api/settings`
+- `GET /api/settings`（管理员，返回全部运行时设置）
+- `PUT /api/settings`（管理员，校验并保存设置，立即刷新运行时缓存、探测和清理任务）
 - `GET /api/cache`
 - `DELETE /api/cache`
 - `GET /api/plugins/available`

@@ -58,6 +58,7 @@ internal/geo/               MaxMind 国家库读取
 internal/httpapi/           Routes、认证、用户、短链、插件、会话、缓存、日志、统计
 internal/model/             User、Session、Link、APIKey、AuditLog、AccessLog、Setting、Plugin
 internal/plugin/            Manifest、插件包、密钥加密、宿主 HTTP、WASM 运行时和服务
+internal/settings/          运行时设置 key、默认值、范围校验与解析
 internal/store/             打开 SQLite、AutoMigrate、EnsureAdmin、Cleanup
 web/src/components/         页面组件与功能组件
 web/src/router/             /admin/ history 路由和登录/管理员守卫
@@ -73,6 +74,7 @@ docs/                       开发文档和项目规范
 - `cmd/server` 只做装配，不写业务逻辑。
 - `internal/httpapi` 可以依赖 model/store/cache/geo/balancer/plugin，不反向依赖。
 - `internal/store` 不处理 HTTP；模型相关持久化、迁移和清理任务在此完成。
+- `internal/settings` 只定义设置 key、默认值、范围校验、枚举和解析，不依赖数据库或 HTTP。
 - `internal/balancer` 与 `internal/cache` 不依赖 HTTP 层。
 - `internal/balancer` 只接收抽象 `model.RedirectTarget` 和可选的目标 URL 解析回调，不直接依赖 `internal/plugin`。
 - `internal/plugin` 封装插件契约、权限、密钥、运行时、缓存和生命周期，不把 OpenList 特判写进 `internal/httpapi`。
@@ -87,11 +89,11 @@ docs/                       开发文档和项目规范
 
 1. `config.Load()` 读取环境变量。
 2. 创建 `DATA_DIR`，通过 `store.Open` 打开 `shorturl.db` 并开启 WAL。
-3. `Migrate` 自动迁移 GORM 模型，并写入默认设置。
+3. `MigrateWithDefaults` 自动迁移 GORM 模型，并以 `internal/settings` 的默认值初始化 `settings` 表；`SESSION_TTL_HOURS`、`ACCESS_RETENTION_DAYS`、`AUDIT_RETENTION_DAYS` 环境变量只在对应设置尚未写入数据库时作为首次初始化默认值。
 4. `EnsureAdmin` 在用户表为空时创建初始管理员。
 5. `geo.Open` 加载 GeoIP 数据库；文件不存在时只记录日志并禁用 GeoIP 查询。
-6. 启动时执行一次 `Cleanup`，并启动每 6 小时运行一次的清理任务。
-7. 创建 `cache.New(5 * time.Minute)`，构造 `httpapi.Server` 和 `balancer.Resolver`。
+6. 启动时执行一次 `Cleanup`，并启动按 `cleanup_interval_hours`（默认 6 小时）运行的清理任务；保存该设置会重新计时。
+7. 创建 `cache.New(5 * time.Minute)`，构造 `httpapi.Server` 和 `balancer.Resolver`；`NewServer` 从数据库加载运行时设置并应用到缓存 TTL/容量和探测超时。
 8. `plugin.NewService` 初始化插件目录、密钥加密器和插件服务；初始化失败时只记录 `plugins disabled`，不阻塞静态短链服务启动。
 9. 监听 `LISTEN_ADDR` 并挂载 `Routes()`；进程退出时关闭插件运行时。
 
@@ -118,11 +120,11 @@ docs/                       开发文档和项目规范
 | --- | --- | --- |
 | `User` | `username` 唯一、`password_hash`、`role`、`active` | 角色为 `admin` 或 `member`；密码哈希永不出现在 JSON 中 |
 | `Session` | `token_hash` 主键、`user_id`、`ip`、`user_agent`、`expires_at` | 数据库中只保存会话 token 的 SHA-256 |
-| `Link` | `code` 唯一、`destination_url`、`routing_mode`、`targets_json`、`probe_*`、`owner_id`、`rules_json` | 多目标、探测配置、规则以 JSON 文本保存，API 输出时解析为结构化字段 |
+| `Link` | `code` 唯一、`destination_url`、`routing_mode`、`targets_json`、`probe_*`、`cache_ttl_seconds`、`owner_id`、`rules_json` | 多目标、探测配置、规则以 JSON 文本保存，API 输出时解析为结构化字段；`cache_ttl_seconds` 为 0 表示跟随全局缓存 TTL |
 | `APIKey` | `name`、`key_hash`、`prefix`、`last_used_at`、`revoked_at` | 原始密钥只在创建响应中返回一次 |
 | `AuditLog` | `user_id`、`action`、`resource_type`、`resource_id`、`detail_json`、`ip` | 记录管理操作；读取时补充当前用户名 |
 | `AccessLog` | `link_id`、`code`、`status`、`target_url`、`ip`、`country_code`、`user_agent`、`referer`、`user_id` | 短链存在时的跳转结果（含 403、503）都会记录；无效短码 404 不记录 |
-| `Setting` | `key` 主键、`value` | 当前保存保留天数与会话时长 |
+| `Setting` | `key` 主键、`value` | 运行时系统设置的持久化键值；保存后由 `reloadRuntimeSettings` 刷新内存快照 |
 | `Plugin` | `id` 主键、`version`、`manifest_json`、`config_json`、`config_revision`、`enabled`、`member_usable`、`status`、`last_error` | 插件元数据、非敏感配置和状态；Manifest 与配置为 JSON 文本 |
 | `PluginSecret` | `plugin_id` 主键、`ciphertext`、`updated_at` | AES-256-GCM 加密后的插件密钥集合，与插件主表分开保存 |
 
@@ -143,15 +145,38 @@ docs/                       开发文档和项目规范
 - 插件目标按 `plugin_id` 与规范化配置摘要去重。
 - 规则中的 `target_url` 覆盖仍只接受静态 `http` / `https` 地址，不支持引用插件目标。
 
-默认设置：
+默认设置（统一定义见 `internal/settings/settings.go`，可由管理员在“系统设置”中通过 `PUT /api/settings` 修改，保存后立即生效）：
 
-- `access_retention_days = 90`
-- `audit_retention_days = 365`
-- `session_ttl_hours = 24`
+| 设置 key | 默认值 | 范围 / 选项 | 作用 |
+| --- | --- | --- | --- |
+| `server_url` | 空 | 合法 `http`/`https` 地址，不含查询参数、锚点和认证信息 | 生成短链地址；为空时回退到 `SERVER_URL` 环境变量，再按请求协议与 Host 推导 |
+| `cache_ttl_seconds` | `300` | 30–86400 | 短链默认缓存 TTL；单链 `cache_ttl_seconds` 优先 |
+| `cache_max_entries` | `10000` | 0–1000000 | 进程内缓存最大条目数；0 表示不限 |
+| `cleanup_interval_hours` | `6` | 1–168 | 后台清理任务运行周期；保存后立即重新计时 |
+| `default_probe_interval_seconds` | `30` | 1–3600 | 新建多目标短链未单独设置时的默认探测间隔 |
+| `probe_timeout_ms` | `2000` | 500–10000 | 单次健康探测超时；保存后应用到 `balancer.Resolver` 并重置健康状态 |
+| `default_probe_status_codes` | 空 | 逗号分隔的 100–599 状态码，最多 30 个 | 单链未配置 `probe_status_codes` 时使用；留空表示 200–399 均正常 |
+| `default_code_length` | `7` | 4–16 | 未填写自定义短码时随机生成的长度 |
+| `password_min_length` | `8` | 8–64 | 新建用户和修改密码时的最小长度 |
+| `access_log_enabled` | `true` | `true` / `false` | 是否写入新的访问记录；关闭后跳转仍正常执行 |
+| `access_log_sample_rate` | `100` | 1–100 | 访问记录采样百分比；100 表示全量记录 |
+| `client_ip_source` | `auto` | `auto` / `remote` / `cf_connecting_ip` / `x_real_ip` / `x_forwarded_for` / `custom` | 访问记录、审计、会话、GeoIP 和插件请求上下文使用的客户端 IP 来源 |
+| `client_ip_header` | 空 | 合法 HTTP Header 名（RFC 7230 token），最长 64 字符 | `client_ip_source = custom` 时读取的请求头名称；该模式下必填，读取第一项，不存在时回退到直连地址 |
+| `session_sliding_ttl` | `false` | `true` / `false` | 开启后，会话剩余有效期不足一半时自动续期并刷新 Cookie |
+| `stats_top_links_limit` | `10` | 5–50 | `/api/stats` 返回的热门短链数量 |
+| `session_ttl_hours` | `24` | 1–720 | 新建登录会话的有效期 |
+| `access_retention_days` | `90` | 1–3650 | 访问记录保留天数 |
+| `audit_retention_days` | `365` | 1–3650 | 审计日志保留天数 |
+
+设置生效方式：
+
+- `GET /api/settings` 返回全部设置字符串；`PUT /api/settings` 对本次提交的已知 key 逐一校验，任一非法值导致整次更新返回 400 且不部分写入；将 `client_ip_source` 设为 `custom` 但有效配置中缺少 `client_ip_header` 时同样返回 400。
+- 保存成功后写入 `settings` 表、刷新 `Server.runtime` 内存快照、更新缓存默认 TTL/容量与探测超时、重置 balancer 探测健康状态、通知清理循环重新计时，并写入 `resource_type = "settings"` 的审计日志（详情为规范化后的键值）。
+- `SERVER_URL` 环境变量只在数据库 `server_url` 为空时作为回退；`SESSION_TTL_HOURS`、`ACCESS_RETENTION_DAYS`、`AUDIT_RETENTION_DAYS` 仅在首次迁移时写入默认值，之后以数据库设置为准。
 
 清理逻辑：
 
-- 启动时和每 6 小时执行一次。
+- 启动时执行一次，之后按 `cleanup_interval_hours` 周期执行。
 - 访问记录早于 `access_retention_days` 会被删除。
 - 审计日志早于 `audit_retention_days` 会被删除。
 - 已过期的会话会被删除。
@@ -171,10 +196,12 @@ docs/                       开发文档和项目规范
 [`internal/httpapi/auth.go`](../internal/httpapi/auth.go) 支持：
 
 - 登录：校验 bcrypt 密码，创建随机会话 token，数据库保存 SHA-256 摘要，通过 `shorturl_session` Cookie 返回。
+- 会话有效期读取 `session_ttl_hours`；`session_sliding_ttl` 开启时，已认证请求若发现剩余有效期不足 TTL 的一半，会将数据库 `expires_at` 延长并刷新 Cookie（仅 Cookie 会话需要重发 Set-Cookie）。
 - Cookie 属性：`HttpOnly`、`SameSite=Lax`，TLS 请求启用 `Secure`。
 - API 访问：支持 `Authorization: Bearer <key>` 与 `X-API-Key`；API Key 校验哈希且必须未撤销。
 - `requireAuth` 保护 `/api` 下除登录外的所有路由。
 - `/api/auth/me` 返回当前用户，`/api/auth/logout` 删除当前会话。
+- 登录、退出、会话强制注销及管理操作的客户端 IP 统一通过 `Server.clientIP` 按 `client_ip_source` 读取；默认 `auto` 依次尝试 `CF-Connecting-IP`、`X-Real-IP`、`X-Forwarded-For` 的第一项，再回退到 `RemoteAddr`。`client_ip_source = custom` 时读取 `client_ip_header` 指定请求头的第一项，未配置或缺失时回退到 `RemoteAddr`。
 
 权限规则：
 
@@ -188,22 +215,25 @@ docs/                       开发文档和项目规范
 
 [`internal/httpapi/links.go`](../internal/httpapi/links.go) 的 `redirect` 流程：
 
-1. 读取 `cache.Get("link:" + code)`；未命中时查询数据库并写回 5 分钟缓存。
+1. 读取 `cache.Get("link:" + code)`；未命中时查询数据库并写回缓存。
+   - 写回缓存时使用单链 `cache_ttl_seconds`（大于 0 时），否则使用系统设置 `cache_ttl_seconds`。
 2. 短码不存在返回 404，不写访问记录。
 3. 短链停用或已过期返回 403，并记录访问。
 4. 获取请求国家（如已加载 GeoIP），先按优先级执行 GeoIP、UA、Referer 规则。任一 `deny` 规则命中或允许列表未命中时返回 403，不调用插件。
 5. 命中带合法静态 `target_url` 的最高优先级规则时直接 302 到该地址，并记录访问。
 6. 未命中覆盖规则时，使用 `balancer.SelectWithProbe` 从静态 URL / 插件目标中选择目标。插件目标在探测和最终跳转时调用插件解析，解析失败返回通用 503，不向访问者暴露上游错误。
 7. 目标被规则拒绝时返回 403；成功时使用 302 跳转，并记录状态码、IP、国家、UA、Referer、脱敏后的目标地址和时间。
+8. 访问记录受 `access_log_enabled` 和 `access_log_sample_rate` 控制：关闭后不写记录，采样率小于 100 时按概率记录；无效短码 404 始终不写访问记录。
 
 目标校验：
 
-- 短链响应中的 `short_url` 优先使用显式配置的 `SERVER_URL`；未配置时根据当前请求的 TLS 状态、`Host` 以及 `X-Forwarded-Proto` / `X-Forwarded-Host` 生成，避免把外部访问地址固定成 `localhost`。
+- 短链响应中的 `short_url` 优先使用系统设置中的 `server_url`；为空时回退到 `SERVER_URL` 环境变量；仍为空时根据当前请求的 TLS 状态、`Host` 以及 `X-Forwarded-Proto` / `X-Forwarded-Host` 生成，避免把外部访问地址固定成 `localhost`。
 - 静态目标只允许 `http` / `https`，且必须有 Host。
 - 插件目标必须是已安装、已启用且对当前用户可用的插件；插件配置必须完整，目标参数必须符合 Manifest 的 `target_fields`。
 - 插件解析返回地址必须再次通过 `http` / `https`、有效 Host、无凭据校验；访问日志中的 query 值统一替换为 `***`，不保存签名原文。
 - `single` 恰好 1 个目标；`round_robin` / `failover` 至少 2 个目标；最多 20 个目标。
-- 自定义短码仅允许 `[A-Za-z0-9_-]`，长度 2–64；留空自动生成 7 位随机短码。
+- 自定义短码仅允许 `[A-Za-z0-9_-]`，长度 2–64；留空自动生成 `default_code_length`（默认 7）位随机短码。
+- 单链 `cache_ttl_seconds` 允许 0–86400；0 表示跟随全局默认缓存 TTL。
 
 ### 6.3 GeoIP、UA 与 Referer 规则
 
@@ -222,7 +252,7 @@ docs/                       开发文档和项目规范
 - 某一类型（UA 或 Referer）存在 `allow` 规则时，只有命中至少一条同类型 allow 规则的请求才允许继续；否则在遍历结束后返回 403。
 - 命中的规则若配置了合法静态 `target_url`，最高优先级的一条覆盖基础路由选择结果。
 - 规则先于插件解析执行，被规则拒绝的请求不会调用插件或 OpenList。
-- GeoIP 使用 `CF-Connecting-IP`、`X-Real-IP`、`X-Forwarded-For` 优先于 `RemoteAddr` 获取客户端 IP。
+- GeoIP、访问记录、审计和会话的客户端 IP 均使用同一 `client_ip_source` 配置（默认 `auto` 优先读取 `CF-Connecting-IP`、`X-Real-IP`、`X-Forwarded-For`，再回退到 `RemoteAddr`；可切换为仅直连地址、指定代理头或 `client_ip_header` 自定义请求头）。只有服务位于可信反向代理之后时才应信任代理头。
 - 未加载 GeoIP 数据库时，geo 规则不会命中，但服务仍可正常运行。
 
 ### 6.4 多目标分发与健康探测
@@ -233,8 +263,8 @@ docs/                       开发文档和项目规范
 
 - 最多 20 个目标，权重 1–1000，`single` 仅 1 个目标，`round_robin` / `failover` 至少 2 个。
 - 静态 URL 与插件目标可以混合；静态目标按 URL 去重，插件目标按 `plugin_id` + 规范化配置去重。
-- 探测间隔 1–3600 秒，默认 30 秒。
-- 最多配置 30 个正常状态码，范围 100–599；留空时默认 `200–399`。
+- 探测间隔 1–3600 秒；单链未填时使用 `default_probe_interval_seconds`（默认 30 秒）。
+- 最多配置 30 个正常状态码，范围 100–599；单链留空时使用系统设置 `default_probe_status_codes`，该设置也为空时默认 `200–399`。
 - `single`：恰好 1 个目标，不探测。
 - `round_robin`：可选开启 `probe_enabled` 存活探测。
 - `failover`：始终启用探测，权重视为 1；按目标顺序选择第一个健康目标。
@@ -242,25 +272,27 @@ docs/                       开发文档和项目规范
 探测行为：
 
 - 先发 `HEAD`；网络错误或状态为 403/405/501 时，再发带 `Range: bytes=0-0` 的 `GET`。
-- 单个探测请求超时 2 秒，不跟随重定向。
+- 单个探测请求超时由 `probe_timeout_ms` 控制（默认 2000 毫秒，范围 500–10000），不跟随重定向。
 - 探测插件目标时先调用插件解析（复用插件解析缓存和 singleflight），再探测解析得到的最终地址；因此探测不会每次重新登录 OpenList。
 - 健康结果按“短码 + 目标身份（静态 URL 或插件 ID + 配置摘要）+ 排序后的状态码列表”缓存 `probe_interval_seconds`。
 - 轮询时并发探测所有目标；只从健康目标中按权重选择，全部不健康时回退到原始加权轮询。
 - 主备模式选择第一个健康目标；全部不健康时回退到第一个目标，并在最终插件解析失败时返回 503。
 - 目标权重、配置、探测状态码、插件配置/版本/启停变化后，相关短码或全局探测状态会重置。
+- 保存系统设置中的探测超时、默认探测间隔或默认状态码后，会重置全部目标健康状态以按新配置重新探测。
 
 ### 6.5 缓存
 
-[`internal/cache/cache.go`](../internal/cache/cache.go) 提供：
+[`internal/cache/cache.go`](../internal/cache/cache.go) 提供基于 `container/list` + map 的进程内 TTL + LRU 缓存：
 
-- `Get` / `Set` / `SetTTL` / `Delete` / `DeletePrefix` / `Clear` / `Status`
+- `Get` / `Set` / `SetTTL` / `Delete` / `DeletePrefix` / `Clear` / `Status` / `SetDefaultTTL` / `SetMaxEntries`
 - 过期条目自动清理并计入统计
-- `Status` 返回 TTL、条目数、命中、未命中、写入、删除、过期、命中率及剩余时间列表
+- 每次命中会把条目移动到 LRU 队首；写入超出 `cache_max_entries` 时先清理过期条目，再逐个淘汰队尾最久未使用条目并累计 `evictions`
+- `Status` 返回 TTL、最大条目数（`max_entries`）、条目数、命中、未命中、写入、删除、过期、LRU 淘汰（`evictions`）、命中率及剩余时间列表
 - `Clear` 清空所有条目并重置统计
 
 应用侧缓存键：
 
-- `link:<code>`：短链记录的 5 分钟缓存。
+- `link:<code>`：短链记录缓存，TTL 使用单链 `cache_ttl_seconds`（大于 0 时），否则使用系统默认 `cache_ttl_seconds`（默认 300 秒）。
 - `target:resolve:<plugin_id>:<plugin_version>:<config_revision>:<sha256>`：插件解析结果，TTL 由插件返回值决定，范围 0–3600 秒，默认 60 秒；仅成功且通过 URL 校验的结果进入缓存。
 - 解析缓存摘要包含目标配置；仅当插件声明 `request.read` 权限时，才把 `link_code`、`country_code`、`client_ip` 等请求上下文纳入摘要和插件输入。没有该权限的插件（包括 OpenList）跨访客复用缓存。
 
@@ -269,6 +301,7 @@ docs/                       开发文档和项目规范
 - 短链创建/更新/删除、用户删除（带短链时）清理对应 `link:<code>`、balancer 状态和插件解析缓存。
 - 插件配置、升级、启停、删除、手动清缓存会关闭对应插件运行时（清空 token 等实例变量）并删除该插件的解析缓存。
 - 宿主的全局缓存清除同时清空短链缓存、插件解析缓存、插件运行时和 balancer 健康状态。
+- 修改系统设置的缓存默认 TTL/容量会立即更新缓存配置；容量变小时会立即按过期优先、LRU 次之的规则淘汰多余条目。
 - 插件运行时按 `plugin_id` 缓存，键包含版本、配置修订号和 WASM SHA-256，配置/升级后重新加载。
 
 ### 6.6 插件宿主与生命周期
@@ -329,7 +362,10 @@ Manifest 与插件包：
   - 访问记录：短码为 `el-select`（`filterable`、`clearable`、`allow-create`，选项来自当前短链接并用 `allow-create` 兼容历史已删除短码），状态为 `el-select`，IP、国家/地区、User-Agent、Referer 为 `el-input`，访问时间为 `el-date-picker` 的 `datetimerange`。
   - 操作审计：操作用户为 `el-select`（`filterable`、`clearable`，选项来自用户列表并补充当前页已删除用户），动作和资源类型为 `el-select`（`filterable`、`clearable`、`allow-create`，支持输入精确值），资源 ID 和 IP 为 `el-input`，操作时间为 `el-date-picker` 的 `datetimerange`。
   - 两类筛选各自保留表单与已应用条件；点击查询或重置后回到第 1 页，分页仍由服务端执行。
-- 统计接口返回总访问量、按 IP 去重访客数、访问量最高的前 10 个短码。
+- 统计接口返回总访问量、按 IP 去重访客数和访问量最高的短码列表。
+- 统计接口热门短链数量由 `stats_top_links_limit` 控制（默认 10，范围 5–50）。
+- 访问记录写入开关、采样率和客户端 IP 来源由系统设置控制；关闭访问记录不会影响跳转。
+- 用户创建与密码修改的最小长度由 `password_min_length` 控制（默认 8，范围 8–64）。
 
 ### 6.8 用户删除的级联规则
 
@@ -386,9 +422,9 @@ Manifest 与插件包：
 | `GET /api/access-logs` | 已登录 | 管理员全部，成员仅自己的短链；支持 `page` / `page_size` 服务端分页，以及 `code`、`status`、`ip`、`country_code`、`user_agent`、`referer`、`start_time`、`end_time` 组合筛选 |
 | `GET /api/audit-logs` | 管理员 | 支持 `page` / `page_size` 服务端分页，以及 `user_id`、`action`、`resource_type`、`resource_id`、`ip`、`start_time`、`end_time` 组合筛选 |
 | `GET /api/stats` | 已登录 | 管理员全部，成员仅自己短链 |
-| `GET /api/settings` | 管理员 | 保留策略和会话时长 |
-| `PUT /api/settings` | 管理员 | 更新保留策略和会话时长 |
-| `GET /api/cache` | 管理员 | 缓存状态和明细（含插件解析键） |
+| `GET /api/settings` | 管理员 | 返回全部运行时设置（字符串键值 map） |
+| `PUT /api/settings` | 管理员 | 校验并更新设置，立即刷新缓存、探测、清理周期和访问/会话策略 |
+| `GET /api/cache` | 管理员 | 缓存状态和明细（含 TTL、最大条目数、淘汰数及插件解析键） |
 | `DELETE /api/cache` | 管理员 | 清除全部缓存、插件运行时和探测状态 |
 | `GET /api/plugins/available` | 已登录 | 已启用且当前用户可用的插件目标 Schema |
 | `GET /api/plugins` | 管理员 | 已安装插件、配置状态、密钥配置状态和权限 |
@@ -441,7 +477,7 @@ Manifest 与插件包：
 | Store | 文件 | 职责 |
 | --- | --- | --- |
 | `session` | `web/src/stores/session.ts` | 恢复、登录、退出、当前用户与加载状态 |
-| `admin` | `web/src/stores/admin.ts` | 短链、用户、API Key、统计、设置 |
+| `admin` | `web/src/stores/admin.ts` | 短链、用户、API Key、统计、设置；`loadSettings` 解析 `/api/settings` 字符串 map 为带类型的 `SystemSettings` |
 | `theme` | `web/src/stores/theme.ts` | 亮暗主题、系统偏好、`localStorage` 持久化、`html.dark` 切换 |
 
 主题细节：
@@ -459,7 +495,7 @@ Manifest 与插件包：
 | `LoginView.vue` | Element Plus 登录卡片、表单校验、右上角主题切换 |
 | `DashboardView.vue` | 统计卡片、热门短链 ECharts、最近短链表格 |
 | `LinksView.vue` | 短链列表、开关启停、分页、目标摘要、打开新建/编辑抽屉 |
-| `LinkFormDialog.vue` | 右侧 `el-drawer`，编辑路由模式、静态/插件目标、探测、规则、过期时间 |
+| `LinkFormDialog.vue` | 右侧 `el-drawer`，编辑路由模式、静态/插件目标、探测、单链缓存 TTL、规则、过期时间 |
 | `PluginFieldControl.vue` | 根据插件 Schema 映射 Element Plus 输入控件 |
 | `PluginsView.vue` | 插件列表、安装/升级、配置 Drawer、测试、启停、清缓存、删除 |
 | `RuleEditor.vue` | GeoIP / UA / Referer 可视化规则编辑器 |
@@ -467,8 +503,8 @@ Manifest 与插件包：
 | `LogsView.vue` | 访问记录与操作审计共用视图；服务端分页、倒序序号、审计详情弹窗、可折叠的多维组合筛选 |
 | `SessionsView.vue` | 查看有效会话和强制注销 |
 | `UsersView.vue` | 用户列表、新增/编辑弹窗、修改密码、删除 |
-| `CacheView.vue` | 缓存指标、短链/插件解析条目表、刷新与清除 |
-| `SettingsView.vue` | 保留策略和会话时长配置 |
+| `CacheView.vue` | 缓存指标（含容量上限与 LRU 淘汰）、短链/插件解析条目表、刷新与清除 |
+| `SettingsView.vue` | 分区配置基础短链、缓存清理、探测默认值、访问会话安全与日志保留等全部运行时设置 |
 | `TablePagination.vue` | 统一 `el-pagination` 封装 |
 
 ### 9.5 短链表单与目标编辑
@@ -476,12 +512,13 @@ Manifest 与插件包：
 [`LinkFormDialog.vue`](../web/src/components/LinkFormDialog.vue) 使用 `el-drawer`：
 
 - `direction="rtl"`、宽度 `760px`、关闭前不点击遮罩关闭。
-- `el-form` + `:rules` 校验路由模式、探测间隔、目标 URL/插件选择及动态目标字段。
+- `el-form` + `:rules` 校验路由模式、探测间隔、单链缓存 TTL、目标 URL/插件选择及动态目标字段。
 - 单目标 / 负载均衡 / 主备探测使用 `el-radio-group` + `el-radio-button`。
 - 每条目标通过 `el-select` 选择“静态 URL”或“插件目标”；插件目标从 `/api/plugins/available` 加载已启用插件，并按 `target_fields` 自动生成 Element Plus 控件。
 - 多目标通过 `el-row` / `el-col` 可视化编辑 URL、插件、权重，支持上移、下移、添加和删除。
 - 负载均衡模式显示“存活探测” `el-switch`；主备模式总是显示探测参数。
 - 正常状态码使用 `el-select` 多选、`filterable`、`allow-create`，最终转为去重排序整数。
+- 单链缓存 TTL 使用 `el-input-number`（0–86400 秒），0 表示跟随系统默认缓存 TTL；列表快速开关启停时会保持该字段不被重置。
 - 插件目标配置禁止手写 JSON，字段默认值、必填、URI、正则、数值上下限由 `pluginFields.ts` 统一生成与校验。
 
 [`RuleEditor.vue`](../web/src/components/RuleEditor.vue) 不使用 JSON 文本域：
@@ -633,7 +670,10 @@ DATA_DIR=$(mktemp -d) go run ./cmd/server
 ## 12. 当前实现边界
 
 - 单实例 SQLite，不是多节点共享数据库。
+- 运行时设置以 SQLite `settings` 表为准；环境变量除 `SERVER_URL` 空值回退外仅作为首次初始化默认值，保存设置会重置全部探测健康状态。
 - 缓存、轮询计数、插件运行时、插件实例变量和探测健康状态均为进程内状态，重启后丢失。
+- 进程内缓存同时受 TTL 与 `cache_max_entries` 容量限制（0 表示不限），容量不足时先清理过期条目，再按 LRU 淘汰最久未使用条目。
+- 访问记录支持关闭和按百分比采样；关闭后跳转仍正常执行。客户端 IP 来源可通过 `client_ip_source` 调整，可信代理头只应在可信反向代理之后启用。
 - 插件解析失败目前不写负缓存，也没有实例级熔断或半开探测；`failover` 全部目标不健康时按设计回退到第一个目标，该目标解析失败仍返回 503。
 - 规则的 `target_url` 覆盖仅支持静态 URL，暂不支持引用多目标中的某个插件目标 ID。
 - 当前 ABI 只支持 `target.resolve`（以及用于管理的 `test_connection` 导出）；`link.validate`、`rule.evaluate`、`route.select`、`probe.check`、`access.observe` 等扩展点尚未实现。

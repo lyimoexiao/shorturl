@@ -25,6 +25,7 @@
 - `internal/plugin` 负责 Manifest 与插件包校验、密钥加解密、宿主 HTTP、Extism/WASM 运行时、解析缓存与插件生命周期；可以依赖 model/store/cache，不依赖 HTTP 层。
 - `internal/balancer` 只负责选择目标和健康探测；不直接导入 `internal/plugin`，通过抽象目标和 `TargetURLResolver` 回调解析插件探测地址；不要在其中读写数据库。
 - `internal/cache` 只负责 TTL 缓存和统计；调用方负责缓存键与失效。
+- `internal/settings` 只定义运行时设置 key、默认值、范围/枚举校验和解析；不依赖 HTTP 或存储层。
 - `internal/model` 只放数据模型、JSON 标签和 GORM 标签。
 - OpenList 等具体插件实现与构建脚本只能位于独立插件仓库 `lyimoexiao/shorturl-plugins`；不要复制进主仓库，也不要在 `internal/httpapi` 或 `internal/balancer` 写 OpenList 特判。
 - 新增业务逻辑优先留在已有包内，不随意创建无职责的新包或 `pkg/` 层。
@@ -46,6 +47,8 @@
 - 访问记录筛选参数必须校验：`status` 为 100–599、`country_code` 为两位字母、`code` 符合短码格式、时间使用 RFC3339 且起始不晚于结束；文本包含匹配必须转义 SQLite `LIKE` 通配符，并始终叠加成员范围，不能让筛选绕过资源归属。
 - 操作审计筛选仅管理员可用，参数必须校验：`user_id` 为正整数，`action` / `resource_type` 最长 64 字节并精确匹配，`resource_id` 最长 128 字节、`ip` 最长 64 字节并做包含匹配，时间使用 RFC3339 且起始不晚于结束；重复、空值或非法参数返回 400，包含匹配同样必须转义 SQLite `LIKE` 通配符。
 - 输入长度和范围必须有明确上限；短链目标、权重、探测间隔、状态码等复用 `internal/httpapi/targets.go` 中的常量。
+- 系统设置必须经过 `internal/settings.Normalize` 校验：`PUT /api/settings` 遇到任一非法值应整次返回 400，不得部分写入；保存成功后同步刷新运行时快照、缓存 TTL/容量、探测超时、清理周期和 balancer 健康状态，并写入审计。
+- 单链 `cache_ttl_seconds` 必须校验为 0–86400 的整数；0 表示跟随系统默认缓存 TTL。列表快速开关启停时必须保留原值，不能把单链 TTL 重置为 0。
 - 公开跳转 `GET /{code}` 不走后台 API 认证；后台接口使用 `requireAuth` 和管理员检查。
 - 不信任客户端传入的角色、owner、用户 ID 或审计字段。
 - 插件管理 API 仅管理员可用；`GET /api/plugins/available` 对已登录用户开放，成员只能看到已启用且 `member_usable = true` 的插件。创建/更新短链时必须在服务端再次校验插件启用状态、配置完整性、成员可用权限和目标字段 Schema，不能只靠前端隐藏。
@@ -54,8 +57,12 @@
 ### 2.4 安全
 
 - 密码使用 bcrypt，不记录明文密码，不在 JSON 中返回 `PasswordHash`。
+- 密码最小长度读取运行时设置（`password_min_length`，默认 8，范围 8–64），创建用户与修改密码使用同一规则；前端校验和后端校验必须一致。
 - 会话 token 与 API Key 只保存哈希；原始值仅在生成时返回一次。
 - 会话 Cookie 保持 `HttpOnly`、`SameSite=Lax`，TLS 下 `Secure`。
+- 会话时长读取 `session_ttl_hours`；滑动续期只在 `session_sliding_ttl` 开启且 Cookie 会话剩余有效期不足一半时执行，并同步数据库 `expires_at` 与 Set-Cookie。
+- 客户端 IP 必须统一通过 `Server.clientIP` 按 `client_ip_source` 读取；代理头（`CF-Connecting-IP`、`X-Real-IP`、`X-Forwarded-For`）和 `custom` 模式下的自定义请求头只应在可信反向代理之后启用，默认 `auto` 的优先级与 `remote` 直连模式必须保持明确。
+- `client_ip_header` 必须校验为合法 HTTP Header 名（RFC 7230 token，最长 64 字符）；`client_ip_source = custom` 时必须填写请求头，否则后端返回 400；读取时取请求头第一项，缺失时回退到直连地址，并按 `client_ip_source`/`client_ip_header` 组合做整次保存的跨字段校验。
 - 管理员接口必须在服务端检查角色，不能只靠前端隐藏菜单。
 - 成员只能修改自己的短链和 API Key；更新/删除时必须带 `owner_id` 条件。
 - 不能删除自己、不能停用/降级最后一个有效管理员。
@@ -85,6 +92,8 @@
 - 每个插件运行时的 WASM 调用通过实例互斥锁串行化；加载、替换和关闭运行时不得在持有服务锁时执行 WASM 或网络请求，缓存清理需覆盖对应前缀并正确处理统计。
 - 修改并发逻辑后运行 `go test -race ./...`。
 - 缓存 TTL 和容量行为明确；`Clear` 后统计计数重置符合管理页面预期。
+- 短链缓存默认 TTL 读取 `cache_ttl_seconds`，单链 `cache_ttl_seconds > 0` 时优先；进程内缓存按 `cache_max_entries` 限制容量（0 表示不限），超限时先清理过期条目，再按 LRU 淘汰最久未使用条目并累计 `evictions`。
+- 修改缓存容量、默认 TTL、探测超时、默认探测间隔、默认状态码或清理周期后，必须立即在运行时生效；清理任务使用 `NotifyCleanupScheduleChanged` 重新计时，探测配置变更必须重置健康状态。
 - 大表列表使用数据库分页（`Count` + 排序 + `Limit`/`Offset`），只对当前页记录做批量补充信息；成员日志和统计使用 SQL 子查询按 `owner_id` 过滤，不先 `Pluck` 全部短链 ID；访问记录使用 `(link_id, id)` 复合索引支持按短链过滤和倒序分页。
 - 访问日志筛选优先复用 `code`、`created_at` 与 `(link_id, id)` 索引；审计日志筛选优先复用 `user_id`、`created_at` 与主键倒序分页；不要为 IP、User-Agent、Referer、资源 ID 的包含匹配随意新增写入放大索引。
 
@@ -158,11 +167,12 @@
 
 - 必须使用 `FormInstance`、`FormRules` 和 `formRef.validate()`；表单内控件绑定 `:model` 与 `prop`。
 - 校验规则使用 Element Plus 声明式 `rules`；不要只用按钮点击后的临时判断。
-- 密码至少 8 位；编辑用户时留空表示不修改密码。
+- 密码长度至少为系统设置中的密码最小长度（默认 8 位）；前端 `el-form` 校验与后端保持一致，编辑用户时留空表示不修改密码。
 - URL 只允许 `http` / `https`；多目标模式至少需要 2 个目标，URL 不重复。
 - 规则配置必须使用可视化编辑器（`RuleEditor.vue`），禁止用户直接编辑 JSON。
 - 动态目标列表使用 `el-row` / `el-col`、`el-space` 和图标按钮，保持标签对齐。
 - 数字输入使用 `el-input-number`，不要用自由文本让用户输入非法权重或间隔。
+- 单链缓存 TTL 使用 `el-input-number`（0–86400 秒），并在控件旁使用 `el-text` 说明 0 表示跟随系统默认；不得使用自由文本或让用户输入 JSON。
 - 插件配置与短链插件目标字段必须由 Manifest 的 `config_fields` / `target_fields` Schema 驱动：使用 `PluginFieldControl.vue` 映射 `el-input`、`el-input-number`、`el-switch`、`el-select`，校验规则由 `pluginFields.ts` 生成，禁止 JSON 文本框，也不在前端硬编码 OpenList 字段。
 - 插件密钥字段保存后不回显，初始输入为空；已配置状态用 `el-tag` 展示，已配置的非必填密钥可勾选清除。必填且已配置的密钥不要求重复输入；保存时留空保持原值，只有用户输入新值才更新。
 - 表单校验错误通过 `el-form-item` 呈现；业务级冲突可用 `ElMessage.warning`。
@@ -213,9 +223,12 @@
 ### 4.7 缓存、会话与系统设置
 
 - 会话页面显示用户、角色、IP、UA、登录时间、过期时间、当前会话标识，并提供强制注销。
-- 缓存页面显示条目数、命中、未命中、命中率、TTL 和缓存键明细，并提供刷新、清除缓存。
-- 系统设置使用 `el-form` + `el-input-number`，保存后更新 store 并给出成功提示。
-- 设置项对应用户要求的日志和访问记录最长保留时间，以及会话时长。
+- 缓存页面显示条目数、命中、未命中、命中率、TTL、容量上限、LRU 淘汰次数和缓存键明细，并提供刷新、清除缓存。
+- 系统设置页使用单个 `el-form` + `:model` + `:rules` + `FormInstance`，按“基础与短链 / 缓存与清理 / 健康探测默认值 / 访问、会话与安全”分区，全部使用 Element Plus 控件：
+  - 外部地址、保留天数和自定义 IP 请求头等使用 `el-input` / `el-input-number`，布尔项使用 `el-switch`，客户端 IP 来源等枚举使用 `el-select`，默认状态码使用 `el-select`（`multiple`、`filterable`、`allow-create`）；自定义请求头输入框仅在来源为 `custom` 时启用，选择 `custom` 却未填写时由表单规则拦截。
+  - 禁止让用户手写 JSON 或把设置渲染成原始键值表格；校验规则必须声明式配置，并覆盖范围、URL 合法性、状态码 100–599 等后端约束。
+  - 保存后将布尔、数字和状态码数组转换为后端期望的字符串 map，刷新 `admin.settings` 并给出 `ElMessage` 成功提示；保存后缓存、探测、清理和访问策略立即生效。
+- 系统设置保存后不得只更新本地 store 而不重新加载服务端值；遇到后端校验失败应显示错误并保持表单内容，不能伪装成功。
 
 ### 4.8 亮暗主题
 
@@ -348,6 +361,8 @@ go test ./internal/openlist
 - [ ] 插件出站 HTTP 经过域名白名单、SSRF 防护、无重定向和大小/超时限制；解析结果 URL 和访问日志已校验/脱敏。
 - [ ] 审计记录包含实际操作者和必要详情。
 - [ ] 缓存失效和 balancer 状态重置与写入操作同步。
+- [ ] 系统设置经过范围校验并立即刷新运行时、缓存容量/TTL、清理周期和探测健康状态；单链缓存 TTL 在编辑与快速启停时不丢失。
+- [ ] 客户端 IP 来源、访问日志开关/采样、会话滑动续期和密码最小长度均按运行时设置执行，前后端行为一致。
 - [ ] 前端使用 Element Plus 表单、表格、分页、弹窗和抽屉规范。
 - [ ] 中文 `ElConfigProvider` 仍生效。
 - [ ] 固定左侧栏、无顶部 Header、标题只在主内容一次。

@@ -21,6 +21,6 @@ func (s *Server) clearCache(w http.ResponseWriter, r *http.Request) {
 		s.plugins.ClearAllCaches()
 	}
 	s.resolver.ResetAll()
-	s.audit(&current.ID, "clear", "cache", "", clientIP(r), map[string]any{"entries": cleared})
+	s.audit(&current.ID, "clear", "cache", "", s.clientIP(r), map[string]any{"entries": cleared})
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "cleared": cleared})
 }

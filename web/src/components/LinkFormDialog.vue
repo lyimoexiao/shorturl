@@ -31,6 +31,7 @@ const form = reactive({
   probe_enabled: false,
   probe_interval_seconds: 30,
   probe_status_codes: [] as Array<number | string>,
+  cache_ttl_seconds: 0,
   expires_at: '',
   active: true,
   rules: [] as Rule[]
@@ -70,7 +71,22 @@ const targetUrlRules = [
 const pluginIdRules = [{ required: true, message: '请选择插件', trigger: 'change' }]
 const rules: FormRules = {
   routing_mode: [{ required: true, message: '请选择路由模式', trigger: 'change' }],
-  probe_interval_seconds: [{ required: true, message: '请设置探测间隔', trigger: 'change' }]
+  probe_interval_seconds: [{ required: true, message: '请设置探测间隔', trigger: 'change' }],
+  cache_ttl_seconds: [{
+    validator: (_rule: unknown, value: unknown, callback: (error?: Error) => void) => {
+      if (value === undefined || value === null || value === '') {
+        callback(new Error('请输入短链缓存 TTL'))
+        return
+      }
+      const number = Number(value)
+      if (!Number.isInteger(number) || number < 0 || number > 86400) {
+        callback(new Error('短链缓存 TTL 需为 0-86400 的整数'))
+        return
+      }
+      callback()
+    },
+    trigger: ['blur', 'change']
+  }]
 }
 const visibleTargets = computed(() => form.routing_mode === 'single' ? form.targets.slice(0, 1) : form.targets)
 const probeSettingsVisible = computed(() => form.routing_mode === 'failover' || (form.routing_mode === 'round_robin' && form.probe_enabled))
@@ -122,8 +138,9 @@ watch(() => [props.modelValue, props.link], () => {
     routing_mode: props.link?.routing_mode || 'single',
     targets: normalizeTargets(props.link),
     probe_enabled: props.link?.probe_enabled ?? (props.link?.routing_mode === 'failover'),
-    probe_interval_seconds: props.link?.probe_interval_seconds || 30,
+    probe_interval_seconds: props.link?.probe_interval_seconds || admin.settings.default_probe_interval_seconds || 30,
     probe_status_codes: props.link?.probe_status_codes ? [...props.link.probe_status_codes] : [],
+    cache_ttl_seconds: props.link?.cache_ttl_seconds ?? 0,
     expires_at: props.link?.expires_at ? props.link.expires_at.slice(0, 16) : '',
     active: props.link?.active ?? true,
     rules: (props.link?.rules || []).map(rule => ({ ...rule }))
@@ -259,6 +276,7 @@ async function save() {
     probe_enabled: probeEnabled,
     probe_interval_seconds: form.probe_interval_seconds,
     probe_status_codes: probeStatusCodes,
+    cache_ttl_seconds: Number(form.cache_ttl_seconds) || 0,
     expires_at: form.expires_at ? new Date(form.expires_at).toISOString() : null,
     active: form.active,
     rules: form.rules
@@ -377,13 +395,13 @@ async function save() {
           </el-col>
           <el-col :span="14">
             <el-form-item label="正常状态码" prop="probe_status_codes">
-              <el-select v-model="form.probe_status_codes" multiple filterable allow-create default-first-option :reserve-keyword="false" :multiple-limit="30" collapse-tags collapse-tags-tooltip placeholder="留空默认 200-399" style="width: 100%">
+              <el-select v-model="form.probe_status_codes" multiple filterable allow-create default-first-option :reserve-keyword="false" :multiple-limit="30" collapse-tags collapse-tags-tooltip placeholder="留空使用系统默认状态码" style="width: 100%">
                 <el-option v-for="option in statusCodeOptions" :key="option.value" :label="option.label" :value="option.value" />
               </el-select>
             </el-form-item>
           </el-col>
         </el-row>
-        <el-text v-if="probeSettingsVisible" type="info" size="small" style="display: block; margin: -8px 0 14px">{{ form.routing_mode === 'failover' ? '探测响应命中配置状态码时视为健康；留空时 200-399 均视为正常' : '仅向健康目标按权重轮询，全部异常时回退到正常轮询；留空时 200-399 均视为正常' }}</el-text>
+        <el-text v-if="probeSettingsVisible" type="info" size="small" style="display: block; margin: -8px 0 14px">{{ form.routing_mode === 'failover' ? '探测响应命中配置状态码时视为健康；留空时使用系统设置中的默认状态码' : '仅向健康目标按权重轮询，全部异常时回退到正常轮询；留空时使用系统设置中的默认状态码' }}</el-text>
         <el-text v-else-if="form.routing_mode === 'round_robin'" type="info" size="small">开启后按间隔探测目标健康状态，插件目标会先解析下载地址再探测</el-text>
         <el-text v-else type="info" size="small">单目标模式不执行健康探测，命中规则或直接跳转到唯一目标</el-text>
       </el-card>
@@ -392,6 +410,12 @@ async function save() {
         <el-col :span="12"><el-form-item label="自定义短码"><el-input v-model="form.code" placeholder="留空自动生成" /></el-form-item></el-col>
         <el-col :span="12"><el-form-item label="过期时间"><el-date-picker v-model="form.expires_at" type="datetime" value-format="YYYY-MM-DDTHH:mm" placeholder="选择过期时间" style="width: 100%" /></el-form-item></el-col>
       </el-row>
+      <el-form-item label="短链缓存 TTL（秒）" prop="cache_ttl_seconds">
+        <div class="link-ttl-field">
+          <el-input-number v-model="form.cache_ttl_seconds" :min="0" :max="86400" :step="30" controls-position="right" />
+          <el-text type="info" size="small">0 表示跟随系统默认缓存 TTL；最长 86400 秒（24 小时）</el-text>
+        </div>
+      </el-form-item>
       <RuleEditor v-model="form.rules" />
       <el-checkbox v-model="form.active">启用短链</el-checkbox>
     </el-form>

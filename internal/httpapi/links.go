@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"math/rand/v2"
 	"net/http"
 	"sort"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"shorturl/internal/model"
 	"shorturl/internal/plugin"
+	"shorturl/internal/settings"
 )
 
 type linkRequest struct {
@@ -21,6 +23,7 @@ type linkRequest struct {
 	ProbeEnabled         *bool                  `json:"probe_enabled,omitempty"`
 	ProbeIntervalSeconds int                    `json:"probe_interval_seconds"`
 	ProbeStatusCodes     []int                  `json:"probe_status_codes"`
+	CacheTTLSeconds      int                    `json:"cache_ttl_seconds"`
 	ExpiresAt            *time.Time             `json:"expires_at,omitempty"`
 	Active               *bool                  `json:"active,omitempty"`
 	Rules                []model.Rule           `json:"rules"`
@@ -37,7 +40,7 @@ func (s *Server) listLinks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result := make([]linkResponse, 0, len(links))
-	baseURL := publicBaseURL(r, s.config.ServerURL)
+	baseURL := s.publicBaseURL(r)
 	for _, link := range links {
 		result = append(result, toLinkResponse(link, baseURL))
 	}
@@ -60,10 +63,14 @@ func (s *Server) createLink(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, statusMessage)
 		return
 	}
+	if input.CacheTTLSeconds < 0 || input.CacheTTLSeconds > settings.MaxCacheTTLSeconds {
+		writeError(w, http.StatusBadRequest, "cache_ttl_seconds must be between 0 and 86400")
+		return
+	}
 
 	code := input.Code
 	if code == "" {
-		code = randomCode(7)
+		code = randomCode(s.settingsSnapshot().DefaultCodeLength)
 	}
 	if !codePattern.MatchString(code) {
 		writeError(w, http.StatusBadRequest, "code must contain 2-64 letters, numbers, _ or -")
@@ -82,6 +89,7 @@ func (s *Server) createLink(w http.ResponseWriter, r *http.Request) {
 		ProbeEnabled:         probeEnabled,
 		ProbeIntervalSeconds: probeSeconds,
 		ProbeStatusCodesJSON: marshalString(statusCodes),
+		CacheTTLSeconds:      input.CacheTTLSeconds,
 		OwnerID:              current.ID,
 		Active:               active,
 		ExpiresAt:            input.ExpiresAt,
@@ -93,7 +101,7 @@ func (s *Server) createLink(w http.ResponseWriter, r *http.Request) {
 	}
 	s.cache.Delete("link:" + link.Code)
 	s.resolver.Reset(link.Code)
-	s.audit(&current.ID, "create", "link", link.Code, clientIP(r), map[string]any{
+	s.audit(&current.ID, "create", "link", link.Code, s.clientIP(r), map[string]any{
 		"destination_url":    link.DestinationURL,
 		"routing_mode":       link.RoutingMode,
 		"target_count":       len(targets),
@@ -101,8 +109,9 @@ func (s *Server) createLink(w http.ResponseWriter, r *http.Request) {
 		"plugin_ids":         targetPluginIDs(targets),
 		"probe_enabled":      probeEnabled,
 		"probe_status_codes": statusCodes,
+		"cache_ttl_seconds":  link.CacheTTLSeconds,
 	})
-	writeJSON(w, http.StatusCreated, toLinkResponse(link, publicBaseURL(r, s.config.ServerURL)))
+	writeJSON(w, http.StatusCreated, toLinkResponse(link, s.publicBaseURL(r)))
 }
 
 func (s *Server) updateLink(w http.ResponseWriter, r *http.Request) {
@@ -124,6 +133,10 @@ func (s *Server) updateLink(w http.ResponseWriter, r *http.Request) {
 	statusCodes, statusMessage := prepareProbeStatusCodes(input.ProbeStatusCodes)
 	if statusMessage != "" {
 		writeError(w, http.StatusBadRequest, statusMessage)
+		return
+	}
+	if input.CacheTTLSeconds < 0 || input.CacheTTLSeconds > settings.MaxCacheTTLSeconds {
+		writeError(w, http.StatusBadRequest, "cache_ttl_seconds must be between 0 and 86400")
 		return
 	}
 
@@ -157,6 +170,7 @@ func (s *Server) updateLink(w http.ResponseWriter, r *http.Request) {
 	link.ProbeEnabled = probeEnabled
 	link.ProbeIntervalSeconds = probeSeconds
 	link.ProbeStatusCodesJSON = marshalString(statusCodes)
+	link.CacheTTLSeconds = input.CacheTTLSeconds
 	link.ExpiresAt = input.ExpiresAt
 	link.Active = active
 	link.RulesJSON = marshalString(input.Rules)
@@ -171,8 +185,8 @@ func (s *Server) updateLink(w http.ResponseWriter, r *http.Request) {
 	if s.plugins != nil {
 		s.plugins.ClearResolveCache()
 	}
-	s.audit(&current.ID, "update", "link", strconv.FormatUint(id, 10), clientIP(r), nil)
-	writeJSON(w, http.StatusOK, toLinkResponse(link, publicBaseURL(r, s.config.ServerURL)))
+	s.audit(&current.ID, "update", "link", strconv.FormatUint(id, 10), s.clientIP(r), nil)
+	writeJSON(w, http.StatusOK, toLinkResponse(link, s.publicBaseURL(r)))
 }
 
 func (s *Server) deleteLink(w http.ResponseWriter, r *http.Request) {
@@ -196,7 +210,7 @@ func (s *Server) deleteLink(w http.ResponseWriter, r *http.Request) {
 	if s.plugins != nil {
 		s.plugins.ClearResolveCache()
 	}
-	s.audit(&current.ID, "delete", "link", id, clientIP(r), nil)
+	s.audit(&current.ID, "delete", "link", id, s.clientIP(r), nil)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
@@ -210,7 +224,7 @@ func (s *Server) redirect(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		s.cache.Set("link:"+code, link)
+		s.cacheLink(link)
 	}
 
 	if !link.Active || (link.ExpiresAt != nil && link.ExpiresAt.Before(time.Now())) {
@@ -233,7 +247,7 @@ func (s *Server) redirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ip := clientIP(r)
+	ip := s.clientIP(r)
 	selected, err := s.selectBaseTarget(r.Context(), link, country, ip)
 	if err != nil {
 		s.recordAccess(link, r, http.StatusServiceUnavailable, "", country)
@@ -269,7 +283,7 @@ func (s *Server) requestCountry(r *http.Request) string {
 	if s.geo == nil {
 		return ""
 	}
-	return s.geo.Country(clientIP(r))
+	return s.geo.Country(s.clientIP(r))
 }
 
 func evaluateRules(link model.Link, r *http.Request, country string) (string, bool) {
@@ -327,12 +341,15 @@ func evaluateRules(link model.Link, r *http.Request, country string) (string, bo
 }
 
 func (s *Server) recordAccess(link model.Link, r *http.Request, status int, target, country string) {
+	if !s.shouldRecordAccess() {
+		return
+	}
 	entry := model.AccessLog{
 		LinkID:      link.ID,
 		Code:        link.Code,
 		Status:      status,
 		TargetURL:   target,
-		IP:          clientIP(r),
+		IP:          s.clientIP(r),
 		CountryCode: country,
 		UserAgent:   r.UserAgent(),
 		Referer:     r.Referer(),
@@ -342,6 +359,35 @@ func (s *Server) recordAccess(link model.Link, r *http.Request, status int, targ
 		entry.UserID = &user.ID
 	}
 	_ = s.store.DB.Create(&entry).Error
+}
+
+func (s *Server) shouldRecordAccess() bool {
+	values := s.settingsSnapshot()
+	if !values.AccessLogEnabled {
+		return false
+	}
+	return shouldSampleAccess(values.AccessLogSampleRate)
+}
+
+func shouldSampleAccess(rate int) bool {
+	if rate >= 100 {
+		return true
+	}
+	if rate <= 0 {
+		return false
+	}
+	return rand.IntN(100) < rate
+}
+
+func (s *Server) cacheLink(link model.Link) {
+	ttl := time.Duration(s.settingsSnapshot().CacheTTLSeconds) * time.Second
+	if link.CacheTTLSeconds > 0 {
+		ttl = time.Duration(link.CacheTTLSeconds) * time.Second
+	}
+	if ttl <= 0 {
+		return
+	}
+	s.cache.SetTTL("link:"+link.Code, link, ttl)
 }
 
 func parseRules(value string) []model.Rule {

@@ -77,6 +77,6 @@ func (s *Server) revokeSession(w http.ResponseWriter, r *http.Request) {
 	if len(label) > 12 {
 		label = label[:12]
 	}
-	s.audit(&current.ID, "revoke", "session", label, clientIP(r), map[string]any{"user_id": session.UserID, "username": session.User.Username})
+	s.audit(&current.ID, "revoke", "session", label, s.clientIP(r), map[string]any{"user_id": session.UserID, "username": session.User.Username})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }

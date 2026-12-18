@@ -39,11 +39,35 @@ export interface Link {
   probe_enabled: boolean
   probe_interval_seconds: number
   probe_status_codes: number[]
+  cache_ttl_seconds: number
   owner_id: number
   active: boolean
   created_at: string
   expires_at?: string
   rules: Rule[]
+}
+
+export type ClientIPSource = 'auto' | 'remote' | 'cf_connecting_ip' | 'x_real_ip' | 'x_forwarded_for' | 'custom'
+
+export interface SystemSettings {
+  server_url: string
+  cache_ttl_seconds: number
+  cache_max_entries: number
+  cleanup_interval_hours: number
+  default_probe_interval_seconds: number
+  probe_timeout_ms: number
+  default_probe_status_codes: number[]
+  default_code_length: number
+  password_min_length: number
+  access_log_enabled: boolean
+  access_log_sample_rate: number
+  client_ip_source: ClientIPSource
+  client_ip_header: string
+  session_sliding_ttl: boolean
+  stats_top_links_limit: number
+  session_ttl_hours: number
+  access_retention_days: number
+  audit_retention_days: number
 }
 
 export interface APIKey {
@@ -129,12 +153,14 @@ export interface CacheEntryStatus {
 
 export interface CacheStatus {
   ttl_seconds: number
+  max_entries: number
   entries: number
   hits: number
   misses: number
   sets: number
   deletes: number
   expired: number
+  evictions: number
   hit_rate: number
   keys: CacheEntryStatus[]
 }

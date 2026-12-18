@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"shorturl/internal/model"
+	"shorturl/internal/settings"
 )
 
 var codePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{2,64}$`)
@@ -27,6 +28,7 @@ type linkResponse struct {
 	ProbeEnabled         bool                   `json:"probe_enabled"`
 	ProbeIntervalSeconds int                    `json:"probe_interval_seconds"`
 	ProbeStatusCodes     []int                  `json:"probe_status_codes"`
+	CacheTTLSeconds      int                    `json:"cache_ttl_seconds"`
 	OwnerID              uint                   `json:"owner_id"`
 	Active               bool                   `json:"active"`
 	CreatedAt            time.Time              `json:"created_at"`
@@ -62,6 +64,7 @@ func toLinkResponse(link model.Link, serverURL string) linkResponse {
 		ProbeEnabled:         linkProbeEnabled(link, routingMode),
 		ProbeIntervalSeconds: linkProbeInterval(link),
 		ProbeStatusCodes:     linkProbeStatusCodes(link),
+		CacheTTLSeconds:      link.CacheTTLSeconds,
 		OwnerID:              link.OwnerID,
 		Active:               link.Active,
 		CreatedAt:            link.CreatedAt,
@@ -142,8 +145,29 @@ func randomCode(size int) string {
 }
 
 func clientIP(r *http.Request) string {
-	for _, header := range []string{"CF-Connecting-IP", "X-Real-IP", "X-Forwarded-For"} {
-		if value := strings.TrimSpace(strings.Split(r.Header.Get(header), ",")[0]); value != "" {
+	return clientIPForSource(r, settings.ClientIPAuto, "")
+}
+
+func clientIPForSource(r *http.Request, source, customHeader string) string {
+	headers := []string{"CF-Connecting-IP", "X-Real-IP", "X-Forwarded-For"}
+	switch source {
+	case settings.ClientIPRemote:
+		headers = nil
+	case settings.ClientIPCloudflare:
+		headers = []string{"CF-Connecting-IP"}
+	case settings.ClientIPXRealIP:
+		headers = []string{"X-Real-IP"}
+	case settings.ClientIPXForwardedFor:
+		headers = []string{"X-Forwarded-For"}
+	case settings.ClientIPCustom:
+		if customHeader != "" {
+			headers = []string{customHeader}
+		} else {
+			headers = nil
+		}
+	}
+	for _, header := range headers {
+		if value := firstForwardedValue(r.Header.Get(header)); value != "" {
 			return value
 		}
 	}
@@ -152,6 +176,11 @@ func clientIP(r *http.Request) string {
 		return host
 	}
 	return r.RemoteAddr
+}
+
+func (s *Server) clientIP(r *http.Request) string {
+	values := s.settingsSnapshot()
+	return clientIPForSource(r, values.ClientIPSource, values.ClientIPHeader)
 }
 
 func matchPattern(pattern, value string) bool {

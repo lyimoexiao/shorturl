@@ -57,6 +57,7 @@ function buildUpdatePayload(link: Link, active: boolean) {
     probe_enabled: link.probe_enabled,
     probe_interval_seconds: link.probe_interval_seconds || 30,
     probe_status_codes: link.probe_status_codes || [],
+    cache_ttl_seconds: link.cache_ttl_seconds || 0,
     expires_at: link.expires_at || null,
     active,
     rules: (link.rules || []).map(rule => ({ ...rule }))

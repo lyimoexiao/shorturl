@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"shorturl/internal/model"
@@ -24,28 +25,38 @@ type probeState struct {
 }
 
 type Resolver struct {
-	mu       sync.Mutex
-	client   *http.Client
-	timeout  time.Duration
-	counters map[string]uint64
-	health   map[string]probeState
-	now      func() time.Time
+	mu           sync.Mutex
+	client       *http.Client
+	timeoutNanos atomic.Int64
+	counters     map[string]uint64
+	health       map[string]probeState
+	now          func() time.Time
 }
 
 func New() *Resolver {
-	timeout := 2 * time.Second
-	return &Resolver{
+	resolver := &Resolver{
 		client: &http.Client{
-			Timeout: timeout,
 			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
 		},
-		timeout:  timeout,
 		counters: make(map[string]uint64),
 		health:   make(map[string]probeState),
 		now:      time.Now,
 	}
+	resolver.timeoutNanos.Store(int64(2 * time.Second))
+	return resolver
+}
+
+func (r *Resolver) SetTimeout(timeout time.Duration) {
+	if timeout <= 0 {
+		timeout = 2 * time.Second
+	}
+	r.timeoutNanos.Store(int64(timeout))
+}
+
+func (r *Resolver) Timeout() time.Duration {
+	return time.Duration(r.timeoutNanos.Load())
 }
 
 func (r *Resolver) Select(code string, targets []model.RedirectTarget, mode string, probeInterval time.Duration, healthyStatusCodes []int) model.RedirectTarget {
@@ -173,7 +184,7 @@ func (r *Resolver) isHealthy(code string, target model.RedirectTarget, probeInte
 }
 
 func (r *Resolver) probeTarget(target model.RedirectTarget, healthyStatusCodes []int, resolve TargetURLResolver) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), r.timeout*2)
+	ctx, cancel := context.WithTimeout(context.Background(), r.Timeout()*2)
 	defer cancel()
 	targetURL, err := r.resolveProbeURL(ctx, target, resolve)
 	if err != nil {
@@ -207,7 +218,7 @@ func (r *Resolver) resolveProbeURL(ctx context.Context, target model.RedirectTar
 }
 
 func (r *Resolver) probe(targetURL string, healthyStatusCodes []int) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), r.timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), r.Timeout())
 	defer cancel()
 	return r.probeWithContext(ctx, targetURL, healthyStatusCodes)
 }
@@ -267,7 +278,9 @@ func targetHealthKey(target model.RedirectTarget) string {
 }
 
 func (r *Resolver) probeOnce(ctx context.Context, method, targetURL string, partial bool) (int, error) {
-	request, err := http.NewRequestWithContext(ctx, method, targetURL, nil)
+	requestCtx, cancel := context.WithTimeout(ctx, r.Timeout())
+	defer cancel()
+	request, err := http.NewRequestWithContext(requestCtx, method, targetURL, nil)
 	if err != nil {
 		return 0, err
 	}

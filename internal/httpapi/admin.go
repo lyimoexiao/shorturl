@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 	"time"
@@ -42,8 +43,9 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &input) {
 		return
 	}
-	if input.Username == "" || len(input.Password) < 8 {
-		writeError(w, http.StatusBadRequest, "username and password of at least 8 characters are required")
+	minPasswordLength := s.settingsSnapshot().PasswordMinLength
+	if input.Username == "" || len(input.Password) < minPasswordLength {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("username and password of at least %d characters are required", minPasswordLength))
 		return
 	}
 	if input.Role == "" {
@@ -63,7 +65,7 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "username already exists")
 		return
 	}
-	s.audit(&current.ID, "create", "user", input.Username, clientIP(r), nil)
+	s.audit(&current.ID, "create", "user", input.Username, s.clientIP(r), nil)
 	writeJSON(w, http.StatusCreated, user)
 }
 
@@ -112,8 +114,9 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	passwordChanged := input.Password != ""
 	if input.Password != "" {
-		if len(input.Password) < 8 {
-			writeError(w, http.StatusBadRequest, "password must be at least 8 characters")
+		minPasswordLength := s.settingsSnapshot().PasswordMinLength
+		if len(input.Password) < minPasswordLength {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("password must be at least %d characters", minPasswordLength))
 			return
 		}
 		hash, hashErr := bcrypt.GenerateFromPassword([]byte(input.Password), bcrypt.DefaultCost)
@@ -136,7 +139,7 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = query.Delete(&model.Session{}).Error
 	}
-	s.audit(&current.ID, "update", "user", strconv.FormatUint(id, 10), clientIP(r), nil)
+	s.audit(&current.ID, "update", "user", strconv.FormatUint(id, 10), s.clientIP(r), nil)
 	writeJSON(w, http.StatusOK, user)
 }
 
@@ -208,7 +211,7 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 	if len(links) > 0 && s.plugins != nil {
 		s.plugins.ClearResolveCache()
 	}
-	s.audit(&current.ID, "delete", "user", strconv.FormatUint(id, 10), clientIP(r), map[string]any{"username": user.Username})
+	s.audit(&current.ID, "delete", "user", strconv.FormatUint(id, 10), s.clientIP(r), map[string]any{"username": user.Username})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
@@ -249,7 +252,7 @@ func (s *Server) createAPIKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not create api key")
 		return
 	}
-	s.audit(&key.UserID, "create", "api_key", key.Prefix, clientIP(r), nil)
+	s.audit(&key.UserID, "create", "api_key", key.Prefix, s.clientIP(r), nil)
 	writeJSON(w, http.StatusCreated, map[string]any{"key": secret, "metadata": key})
 }
 
@@ -275,7 +278,7 @@ func (s *Server) revokeAPIKey(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "could not revoke api key")
 			return
 		}
-		s.audit(&current.ID, "revoke", "api_key", strconv.FormatUint(id, 10), clientIP(r), nil)
+		s.audit(&current.ID, "revoke", "api_key", strconv.FormatUint(id, 10), s.clientIP(r), nil)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
@@ -304,7 +307,7 @@ func (s *Server) deleteAPIKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not delete api key")
 		return
 	}
-	s.audit(&current.ID, "delete", "api_key", strconv.FormatUint(id, 10), clientIP(r), map[string]any{"name": key.Name, "prefix": key.Prefix})
+	s.audit(&current.ID, "delete", "api_key", strconv.FormatUint(id, 10), s.clientIP(r), map[string]any{"name": key.Name, "prefix": key.Prefix})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
@@ -319,64 +322,19 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not calculate statistics")
 		return
 	}
+	limit := s.settingsSnapshot().StatsTopLinksLimit
+	if limit < 5 {
+		limit = 5
+	} else if limit > 50 {
+		limit = 50
+	}
 	top := make([]struct {
 		Code  string `json:"code"`
 		Count int64  `json:"count"`
-	}, 0, 10)
-	if err := s.accessLogScope(r).Select("code, COUNT(*) AS count").Group("code").Order("count DESC").Limit(10).Scan(&top).Error; err != nil {
+	}, 0, limit)
+	if err := s.accessLogScope(r).Select("code, COUNT(*) AS count").Group("code").Order("count DESC").Limit(limit).Scan(&top).Error; err != nil {
 		writeError(w, http.StatusInternalServerError, "could not calculate statistics")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"total_visits": total, "unique_visitors": unique, "top_links": top})
-}
-
-func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
-	if !isAdmin(currentUser(r)) {
-		writeError(w, http.StatusForbidden, "admin role required")
-		return
-	}
-	var settings []model.Setting
-	if err := s.store.DB.Order("key ASC").Find(&settings).Error; err != nil {
-		writeError(w, http.StatusInternalServerError, "could not load settings")
-		return
-	}
-	result := make(map[string]string, len(settings))
-	for _, setting := range settings {
-		result[setting.Key] = setting.Value
-	}
-	writeJSON(w, http.StatusOK, result)
-}
-
-func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
-	if !isAdmin(currentUser(r)) {
-		writeError(w, http.StatusForbidden, "admin role required")
-		return
-	}
-	var input map[string]string
-	if !decodeJSON(w, r, &input) {
-		return
-	}
-	allowed := map[string]bool{
-		"access_retention_days": true,
-		"audit_retention_days":  true,
-		"session_ttl_hours":     true,
-	}
-	for key, value := range input {
-		if !allowed[key] {
-			continue
-		}
-		number, err := strconv.Atoi(value)
-		if err != nil || number < 1 {
-			writeError(w, http.StatusBadRequest, "retention and session settings must be positive integers")
-			return
-		}
-		setting := model.Setting{Key: key, Value: value}
-		if err := s.store.DB.Where("key = ?", key).Assign(setting).FirstOrCreate(&setting).Error; err != nil {
-			writeError(w, http.StatusInternalServerError, "could not update settings")
-			return
-		}
-	}
-	user := currentUser(r)
-	s.audit(&user.ID, "update", "settings", "", clientIP(r), input)
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }

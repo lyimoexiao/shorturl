@@ -28,28 +28,21 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	token := randomToken(32)
-	ttl := time.Duration(s.store.SettingInt("session_ttl_hours", int(s.config.SessionTTL/time.Hour))) * time.Hour
+	ttl := s.sessionTTL()
+	expiresAt := time.Now().Add(ttl)
 	session := model.Session{
 		TokenHash: store.HashToken(token),
 		UserID:    user.ID,
-		IP:        clientIP(r),
+		IP:        s.clientIP(r),
 		UserAgent: r.UserAgent(),
-		ExpiresAt: time.Now().Add(ttl),
+		ExpiresAt: expiresAt,
 	}
 	if err := s.store.DB.Create(&session).Error; err != nil {
 		writeError(w, http.StatusInternalServerError, "could not create session")
 		return
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     "shorturl_session",
-		Value:    token,
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		Secure:   r.TLS != nil,
-		MaxAge:   int(ttl.Seconds()),
-	})
-	s.audit(&user.ID, "login", "session", "", clientIP(r), nil)
+	setSessionCookie(w, r, token, expiresAt, ttl)
+	s.audit(&user.ID, "login", "session", "", s.clientIP(r), nil)
 	writeJSON(w, http.StatusOK, user)
 }
 
@@ -59,7 +52,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	}
 	clearSessionCookie(w, r)
 	if user := currentUser(r); user.ID != 0 {
-		s.audit(&user.ID, "logout", "session", "", clientIP(r), nil)
+		s.audit(&user.ID, "logout", "session", "", s.clientIP(r), nil)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
@@ -70,7 +63,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		user, ok := s.authenticate(r)
+		user, ok := s.authenticate(w, r)
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "authentication required")
 			return
@@ -80,8 +73,12 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 	})
 }
 
-func (s *Server) authenticate(r *http.Request) (model.User, bool) {
+func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (model.User, bool) {
 	token := sessionToken(r)
+	viaCookie := false
+	if cookie, err := r.Cookie("shorturl_session"); err == nil && cookie.Value != "" && cookie.Value == token {
+		viaCookie = true
+	}
 	if token == "" {
 		token = strings.TrimSpace(r.Header.Get("X-API-Key"))
 	}
@@ -91,6 +88,7 @@ func (s *Server) authenticate(r *http.Request) (model.User, bool) {
 
 	var session model.Session
 	if err := s.store.DB.Preload("User").Where("token_hash = ? AND expires_at > ?", store.HashToken(token), time.Now()).First(&session).Error; err == nil && session.User.Active {
+		s.maybeSlideSession(w, r, token, viaCookie, &session)
 		return session.User, true
 	}
 
@@ -105,6 +103,25 @@ func (s *Server) authenticate(r *http.Request) (model.User, bool) {
 	now := time.Now()
 	_ = s.store.DB.Model(&key).Update("last_used_at", &now).Error
 	return user, true
+}
+
+func (s *Server) maybeSlideSession(w http.ResponseWriter, r *http.Request, token string, viaCookie bool, session *model.Session) {
+	if !s.settingsSnapshot().SessionSlidingTTL {
+		return
+	}
+	ttl := s.sessionTTL()
+	now := time.Now()
+	if session.ExpiresAt.Sub(now) >= ttl/2 {
+		return
+	}
+	expiresAt := now.Add(ttl)
+	if err := s.store.DB.Model(&model.Session{}).Where("token_hash = ?", session.TokenHash).Update("expires_at", expiresAt).Error; err != nil {
+		return
+	}
+	session.ExpiresAt = expiresAt
+	if viaCookie {
+		setSessionCookie(w, r, token, expiresAt, ttl)
+	}
 }
 
 func sessionToken(r *http.Request) string {
@@ -132,6 +149,19 @@ func clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 		Value:    "",
 		Path:     "/",
 		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   r.TLS != nil,
+	})
+}
+
+func setSessionCookie(w http.ResponseWriter, r *http.Request, token string, expiresAt time.Time, ttl time.Duration) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     "shorturl_session",
+		Value:    token,
+		Path:     "/",
+		Expires:  expiresAt,
+		MaxAge:   int(ttl.Seconds()),
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 		Secure:   r.TLS != nil,

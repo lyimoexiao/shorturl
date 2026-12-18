@@ -69,3 +69,24 @@ func TestCustomHealthyStatusCodes(t *testing.T) {
 		t.Fatalf("expected 404 to be treated as healthy, got %#v", got)
 	}
 }
+
+func TestSetTimeoutAffectsProbe(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(80 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	resolver := New()
+	resolver.SetTimeout(20 * time.Millisecond)
+	if resolver.probe(server.URL, nil) {
+		t.Fatal("expected probe to time out with a 20ms timeout")
+	}
+	resolver.SetTimeout(500 * time.Millisecond)
+	if !resolver.probe(server.URL, nil) {
+		t.Fatal("expected probe to succeed after increasing timeout")
+	}
+	if resolver.Timeout() != 500*time.Millisecond {
+		t.Fatalf("unexpected resolver timeout: %s", resolver.Timeout())
+	}
+}

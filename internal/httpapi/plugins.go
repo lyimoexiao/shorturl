@@ -74,7 +74,7 @@ func (s *Server) installPlugin(w http.ResponseWriter, r *http.Request) {
 		writePluginError(w, err)
 		return
 	}
-	s.audit(&current.ID, "install", "plugin", view.ID, clientIP(r), map[string]any{
+	s.audit(&current.ID, "install", "plugin", view.ID, s.clientIP(r), map[string]any{
 		"name":        view.Name,
 		"version":     view.Version,
 		"permissions": view.Permissions,
@@ -118,7 +118,7 @@ func (s *Server) upgradePlugin(w http.ResponseWriter, r *http.Request) {
 		detail["previous_permissions"] = oldView.Permissions
 		detail["permissions_changed"] = !sameStrings(oldView.Permissions, view.Permissions)
 	}
-	s.audit(&current.ID, "upgrade", "plugin", id, clientIP(r), detail)
+	s.audit(&current.ID, "upgrade", "plugin", id, s.clientIP(r), detail)
 	writeJSON(w, http.StatusOK, view)
 }
 
@@ -148,7 +148,7 @@ func (s *Server) updatePluginConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	changedFields = append(changedFields, input.ClearSecretFields...)
 	changedFields = uniqueSortedStrings(changedFields)
-	s.audit(&current.ID, "update", "plugin", id, clientIP(r), map[string]any{
+	s.audit(&current.ID, "update", "plugin", id, s.clientIP(r), map[string]any{
 		"changed_fields": changedFields,
 		"member_usable":  view.MemberUsable,
 	})
@@ -183,7 +183,7 @@ func (s *Server) setPluginEnabled(w http.ResponseWriter, r *http.Request, enable
 	if enabled {
 		action = "enable"
 	}
-	s.audit(&current.ID, action, "plugin", id, clientIP(r), map[string]any{
+	s.audit(&current.ID, action, "plugin", id, s.clientIP(r), map[string]any{
 		"name":        view.Name,
 		"version":     view.Version,
 		"permissions": view.Permissions,
@@ -219,7 +219,7 @@ func (s *Server) testPlugin(w http.ResponseWriter, r *http.Request) {
 			"duration_ms": step.DurationMS,
 		})
 	}
-	s.audit(&current.ID, "test", "plugin", id, clientIP(r), map[string]any{
+	s.audit(&current.ID, "test", "plugin", id, s.clientIP(r), map[string]any{
 		"ok":    result.OK,
 		"steps": steps,
 	})
@@ -242,7 +242,7 @@ func (s *Server) clearPluginCache(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.resolver.ResetAll()
-	s.audit(&current.ID, "clear_cache", "plugin", id, clientIP(r), map[string]any{"entries": cleared})
+	s.audit(&current.ID, "clear_cache", "plugin", id, s.clientIP(r), map[string]any{"entries": cleared})
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "cleared": cleared})
 }
 
@@ -267,7 +267,7 @@ func (s *Server) deletePlugin(w http.ResponseWriter, r *http.Request) {
 		detail["name"] = view.Name
 		detail["version"] = view.Version
 	}
-	s.audit(&current.ID, "delete", "plugin", id, clientIP(r), detail)
+	s.audit(&current.ID, "delete", "plugin", id, s.clientIP(r), detail)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 

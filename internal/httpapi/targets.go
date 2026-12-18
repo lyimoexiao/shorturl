@@ -103,7 +103,10 @@ func (s *Server) prepareLinkTargets(input linkRequest, admin bool) ([]model.Redi
 
 	probeSeconds := input.ProbeIntervalSeconds
 	if probeSeconds == 0 {
-		probeSeconds = defaultProbeSeconds
+		probeSeconds = s.settingsSnapshot().DefaultProbeIntervalSeconds
+		if probeSeconds < 1 || probeSeconds > maxProbeSeconds {
+			probeSeconds = defaultProbeSeconds
+		}
 	}
 	if probeSeconds < 1 || probeSeconds > maxProbeSeconds {
 		return nil, "", "", 0, "probe_interval_seconds must be between 1 and 3600"
@@ -219,6 +222,14 @@ func linkProbeStatusCodes(link model.Link) []int {
 	return codes
 }
 
+func (s *Server) effectiveProbeStatusCodes(link model.Link) []int {
+	codes := linkProbeStatusCodes(link)
+	if len(codes) > 0 {
+		return codes
+	}
+	return s.settingsSnapshot().DefaultProbeStatusCodes
+}
+
 func (s *Server) selectBaseTarget(ctx context.Context, link model.Link, country, ip string) (model.RedirectTarget, error) {
 	targets := linkTargets(link)
 	if len(targets) == 0 {
@@ -231,7 +242,7 @@ func (s *Server) selectBaseTarget(ctx context.Context, link model.Link, country,
 		mode,
 		linkProbeEnabled(link, mode),
 		time.Duration(linkProbeInterval(link))*time.Second,
-		linkProbeStatusCodes(link),
+		s.effectiveProbeStatusCodes(link),
 		func(resolveCtx context.Context, candidate model.RedirectTarget) (string, error) {
 			if candidate.Type == "plugin" {
 				resolution, err := s.resolvePluginTarget(resolveCtx, candidate, link, country, ip)

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"shorturl/internal/cache"
@@ -13,6 +14,7 @@ import (
 	"shorturl/internal/geo"
 	"shorturl/internal/httpapi"
 	"shorturl/internal/plugin"
+	"shorturl/internal/settings"
 	"shorturl/internal/store"
 )
 
@@ -25,7 +27,11 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if err := database.Migrate(); err != nil {
+	if err := database.MigrateWithDefaults(map[string]string{
+		settings.SessionTTLHours:     strconv.Itoa(int(cfg.SessionTTL / time.Hour)),
+		settings.AccessRetentionDays: strconv.Itoa(int(cfg.AccessRetention / (24 * time.Hour))),
+		settings.AuditRetentionDays:  strconv.Itoa(int(cfg.AuditRetention / (24 * time.Hour))),
+	}); err != nil {
 		log.Fatal(err)
 	}
 	if err := database.EnsureAdmin(cfg.AdminUsername, cfg.AdminPassword); err != nil {

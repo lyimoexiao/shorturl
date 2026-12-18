@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
 	"github.com/go-chi/chi/v5"
 	"shorturl/internal/balancer"
@@ -13,6 +14,7 @@ import (
 	"shorturl/internal/geo"
 	"shorturl/internal/model"
 	"shorturl/internal/plugin"
+	"shorturl/internal/settings"
 	"shorturl/internal/store"
 )
 
@@ -24,6 +26,7 @@ type Server struct {
 	plugins  *plugin.Service
 	resolver *balancer.Resolver
 	static   http.Handler
+	runtime  atomic.Pointer[settings.Values]
 }
 
 type Config = config.Config
@@ -33,13 +36,15 @@ type contextKey string
 const userContextKey contextKey = "user"
 
 func NewServer(cfg config.Config, database *store.Store, linkCache *cache.Cache) *Server {
-	return &Server{
+	server := &Server{
 		config:   cfg,
 		store:    database,
 		cache:    linkCache,
 		resolver: balancer.New(),
 		static:   staticHandler(),
 	}
+	server.reloadRuntimeSettings()
+	return server
 }
 
 func (s *Server) SetGeo(lookup *geo.Lookup) {

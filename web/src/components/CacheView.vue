@@ -7,12 +7,14 @@ import TablePagination from './TablePagination.vue'
 
 const status = ref<CacheStatus>({
   ttl_seconds: 0,
+  max_entries: 0,
   entries: 0,
   hits: 0,
   misses: 0,
   sets: 0,
   deletes: 0,
   expired: 0,
+  evictions: 0,
   hit_rate: 0,
   keys: []
 })
@@ -76,10 +78,10 @@ onMounted(loadStatus)
 <template>
   <div class="page-view">
     <el-row :gutter="16" class="metric-row">
-      <el-col :span="6"><el-card shadow="never"><el-statistic title="缓存条目" :value="status.entries" /><el-text type="info" size="small">TTL {{ status.ttl_seconds }} 秒</el-text></el-card></el-col>
+      <el-col :span="6"><el-card shadow="never"><el-statistic title="缓存条目" :value="status.entries" /><el-text type="info" size="small">TTL {{ status.ttl_seconds }} 秒 · 上限 {{ status.max_entries || '不限' }}</el-text></el-card></el-col>
       <el-col :span="6"><el-card shadow="never"><el-statistic title="命中次数" :value="status.hits" /><el-text type="info" size="small">写入 {{ status.sets }} 次</el-text></el-card></el-col>
       <el-col :span="6"><el-card shadow="never"><el-statistic title="未命中次数" :value="status.misses" /><el-text type="info" size="small">过期 {{ status.expired }} 条</el-text></el-card></el-col>
-      <el-col :span="6"><el-card shadow="never"><el-statistic title="缓存命中率" :value="hitRatePercent" /><el-text type="info" size="small">主动删除 {{ status.deletes }} 条</el-text></el-card></el-col>
+      <el-col :span="6"><el-card shadow="never"><el-statistic title="缓存命中率" :value="hitRatePercent" /><el-text type="info" size="small">删除 {{ status.deletes }} 条 · 淘汰 {{ status.evictions }} 条</el-text></el-card></el-col>
     </el-row>
 
     <el-card shadow="never">

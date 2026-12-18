@@ -16,24 +16,25 @@ const createFormRef = ref<FormInstance>()
 const editFormRef = ref<FormInstance>()
 const createForm = reactive({ username: '', password: '', role: 'member' })
 const editForm = reactive({ password: '', role: 'member', active: true })
-const createRules: FormRules = {
+const minPasswordLength = computed(() => Math.max(8, admin.settings.password_min_length || 8))
+const createRules = computed<FormRules>(() => ({
   username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
   password: [
     { required: true, message: '请输入初始密码', trigger: 'blur' },
-    { min: 8, message: '密码至少 8 位', trigger: 'blur' }
+    { min: minPasswordLength.value, message: `密码至少 ${minPasswordLength.value} 位`, trigger: 'blur' }
   ],
   role: [{ required: true, message: '请选择角色', trigger: 'change' }]
-}
-const editRules: FormRules = {
+}))
+const editRules = computed<FormRules>(() => ({
   password: [{
     validator: (_rule, value: string, callback) => {
-      if (value && value.length < 8) callback(new Error('密码至少 8 位'))
+      if (value && value.length < minPasswordLength.value) callback(new Error(`密码至少 ${minPasswordLength.value} 位`))
       else callback()
     },
     trigger: 'blur'
   }],
   role: [{ required: true, message: '请选择角色', trigger: 'change' }]
-}
+}))
 const currentPage = ref(1)
 const pageSize = ref(10)
 const pagedUsers = computed(() => admin.users.slice((currentPage.value - 1) * pageSize.value, currentPage.value * pageSize.value))
@@ -128,7 +129,7 @@ async function deleteUser(user: User) {
     <el-dialog v-model="createVisible" title="新增用户" width="480px" destroy-on-close>
       <el-form ref="createFormRef" :model="createForm" :rules="createRules" label-position="top" status-icon>
         <el-form-item label="用户名" prop="username"><el-input v-model="createForm.username" autocomplete="off" /></el-form-item>
-        <el-form-item label="初始密码" prop="password"><el-input v-model="createForm.password" type="password" show-password autocomplete="new-password" /></el-form-item>
+        <el-form-item label="初始密码" prop="password"><el-input v-model="createForm.password" type="password" show-password :placeholder="`至少 ${minPasswordLength} 位`" autocomplete="new-password" /></el-form-item>
         <el-form-item label="角色" prop="role"><el-select v-model="createForm.role" style="width: 100%"><el-option label="成员" value="member" /><el-option label="管理员" value="admin" /></el-select></el-form-item>
       </el-form>
       <template #footer><el-button @click="createVisible = false">取消</el-button><el-button type="primary" :loading="saving" @click="createUser">创建用户</el-button></template>
@@ -137,7 +138,7 @@ async function deleteUser(user: User) {
     <el-dialog v-model="editVisible" title="编辑用户" width="480px" destroy-on-close>
       <el-form ref="editFormRef" :model="editForm" :rules="editRules" label-position="top" status-icon>
         <el-form-item label="用户名"><el-input :model-value="editingUser?.username" disabled /></el-form-item>
-        <el-form-item label="新密码" prop="password"><el-input v-model="editForm.password" type="password" show-password autocomplete="new-password" placeholder="留空表示不修改" /></el-form-item>
+        <el-form-item label="新密码" prop="password"><el-input v-model="editForm.password" type="password" show-password autocomplete="new-password" :placeholder="`留空表示不修改，至少 ${minPasswordLength} 位`" /></el-form-item>
         <el-form-item label="角色" prop="role"><el-select v-model="editForm.role" style="width: 100%"><el-option label="成员" value="member" /><el-option label="管理员" value="admin" /></el-select></el-form-item>
         <el-form-item label="账号状态"><el-switch v-model="editForm.active" active-text="启用" inactive-text="停用" /></el-form-item>
       </el-form>
