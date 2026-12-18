@@ -81,6 +81,17 @@ export interface AccessLog {
   created_at: string
 }
 
+export interface AccessLogFilters {
+  code?: string
+  status?: number
+  ip?: string
+  country_code?: string
+  user_agent?: string
+  referer?: string
+  start_time?: string
+  end_time?: string
+}
+
 export interface AuditLog {
   id: number
   user_id?: number

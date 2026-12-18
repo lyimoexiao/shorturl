@@ -320,9 +320,11 @@ Manifest 与插件包：
   - 用户已删除：显示 `已删除用户 #<id>`。
   - 无用户信息：显示“系统”。
 - 访问记录按 `id DESC` 服务端分页并返回相同结构；插件解析成功后写入脱敏目标（query 值替换为 `***`），插件解析失败写入 503 且不写目标地址。
+- `GET /api/access-logs` 支持可选筛选参数并按 AND 组合：`code`（完整短码，2–64 位，区分大小写）、`status`（100–599）、`ip`（包含匹配）、`country_code`（两位 ISO 代码，输入不区分大小写）、`user_agent` / `referer`（包含匹配）、`start_time` / `end_time`（RFC3339，包含起止边界）。重复、空值或超长参数返回 400；`start_time` 晚于 `end_time` 返回 400；文本包含匹配会转义 SQLite `LIKE` 的 `%`、`_`、`\`。
 - 成员访问记录和统计通过 `link_id IN (SELECT id FROM links WHERE owner_id = ?)` 子查询限制范围，不把全部短链 ID 拉入 Go 内存；`access_logs` 建立 `(link_id, id)` 复合索引，审计列表按主键倒序分页。
+- 筛选条件始终叠加成员范围；短码精确匹配和时间范围优先利用 `code`、`created_at` 索引，包含匹配只扫描已缩小后的候选集，不为 IP、UA、Referer 模糊查询新增写放大索引。
 - 页码范围超出总页数时夹紧到最后一页，总数为 0 时返回 `page=1`；非法 `page` / `page_size` 返回 400；无数据时 `items` 必须是 `[]` 而不是 `null`。
-- `LogsView.vue` 按页懒加载访问记录/审计日志，不再预取最近 500 条；切换访问记录/操作审计、页码或每页条数都会重新请求，并丢弃过期响应，避免旧请求覆盖新结果。
+- `LogsView.vue` 按页懒加载访问记录/审计日志，不再预取最近 500 条；切换访问记录/操作审计、页码或每页条数都会重新请求，并丢弃过期响应，避免旧请求覆盖新结果。访问记录筛选区使用 `el-form` + `:rules`：短码为 `el-select`（`filterable`、`clearable`、`allow-create`，选项来自当前短链接并用 `allow-create` 兼容历史已删除短码），状态为 `el-select`，其余文本为 `el-input`，时间为 `el-date-picker` 的 `datetimerange`；查询或重置后回到第 1 页。
 - 统计接口返回总访问量、按 IP 去重访客数、访问量最高的前 10 个短码。
 
 ### 6.8 用户删除的级联规则
@@ -377,7 +379,7 @@ Manifest 与插件包：
 | `POST /api/api-keys` | 已登录 | 创建密钥，原始值只返回一次 |
 | `POST /api/api-keys/{id}/revoke` | 已登录 | 撤销密钥 |
 | `DELETE /api/api-keys/{id}` | 已登录 | 仅允许删除已撤销密钥 |
-| `GET /api/access-logs` | 已登录 | 管理员全部，成员仅自己的短链；支持 `page` / `page_size` 服务端分页 |
+| `GET /api/access-logs` | 已登录 | 管理员全部，成员仅自己的短链；支持 `page` / `page_size` 服务端分页，以及 `code`、`status`、`ip`、`country_code`、`user_agent`、`referer`、`start_time`、`end_time` 组合筛选 |
 | `GET /api/audit-logs` | 管理员 | 支持 `page` / `page_size` 服务端分页 |
 | `GET /api/stats` | 已登录 | 管理员全部，成员仅自己短链 |
 | `GET /api/settings` | 管理员 | 保留策略和会话时长 |
@@ -458,7 +460,7 @@ Manifest 与插件包：
 | `PluginsView.vue` | 插件列表、安装/升级、配置 Drawer、测试、启停、清缓存、删除 |
 | `RuleEditor.vue` | GeoIP / UA / Referer 可视化规则编辑器 |
 | `ApiKeysView.vue` | API Key 列表、创建弹窗、一次性展示、撤销与删除 |
-| `LogsView.vue` | 访问记录与操作审计共用视图；服务端分页、倒序序号、审计详情弹窗 |
+| `LogsView.vue` | 访问记录（含多维组合筛选）与操作审计共用视图；服务端分页、倒序序号、审计详情弹窗 |
 | `SessionsView.vue` | 查看有效会话和强制注销 |
 | `UsersView.vue` | 用户列表、新增/编辑弹窗、修改密码、删除 |
 | `CacheView.vue` | 缓存指标、短链/插件解析条目表、刷新与清除 |
@@ -635,7 +637,7 @@ DATA_DIR=$(mktemp -d) go run ./cmd/server
 - 尚未实现插件签名校验、插件市场、自动更新、Go SDK、第三方插件开发者工具或 SQLite Outbox/Webhook。
 - OpenList 插件当前不支持 `/@s` 分享路径、受保护路径密码或 `forward_client_ip`；不含人工 OTP 的交互式 2FA 流程。
 - 插件密钥加密主密钥暂不支持在线轮换；更换 `SHORTURL_SECRET_KEY` 或 `secret.key` 会使既有密文无法解密，需要重新录入密钥。
-- 日志接口使用 `page` / `page_size` 服务端分页（`page_size` 最大 100），非常深的分页仍依赖 SQLite `OFFSET`，未提供游标分页。
+- 日志接口使用 `page` / `page_size` 服务端分页（`page_size` 最大 100），非常深的分页仍依赖 SQLite `OFFSET`，未提供游标分页；访问记录筛选中的 IP、User-Agent、Referer 为包含匹配，不做全文索引。
 - GeoIP 是可选的；没有 `.mmdb` 文件时，地域规则不会匹配。
 - 管理后台目前为简体中文界面，Element Plus 使用 `zhCn` locale。
 - 主题偏好保存在浏览器本地，不随账号跨设备同步。

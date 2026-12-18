@@ -370,30 +370,6 @@ func (s *Server) auditLogs(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) accessLogs(w http.ResponseWriter, r *http.Request) {
-	params, err := parsePagination(r)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	result, err := paginate[model.AccessLog](s.accessLogScope(r), params)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not load access logs")
-		return
-	}
-	writeJSON(w, http.StatusOK, result)
-}
-
-func (s *Server) accessLogScope(r *http.Request) *gorm.DB {
-	query := s.store.DB.WithContext(r.Context()).Model(&model.AccessLog{})
-	current := currentUser(r)
-	if isAdmin(current) {
-		return query
-	}
-	ownedLinks := s.store.DB.WithContext(r.Context()).Model(&model.Link{}).Select("id").Where("owner_id = ?", current.ID)
-	return query.Where("link_id IN (?)", ownedLinks)
-}
-
 func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	var total int64
 	if err := s.accessLogScope(r).Count(&total).Error; err != nil {

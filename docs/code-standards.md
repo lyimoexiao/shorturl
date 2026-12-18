@@ -43,6 +43,7 @@
 - 校验顺序：请求体合法 → 参数范围和枚举 → 身份与权限 → 资源存在与所有权 → 写入。
 - 区分 400、401、403、404、409、500，不要把所有错误都变成 500 或 200。
 - 管理列表服务端分页统一使用 `page`（默认 1）和 `page_size`（默认 20，最大 100），响应为 `{items, total, page, page_size}`；非法参数返回 400，越界页夹紧到最后一页，空列表的 `items` 必须是 `[]`。
+- 访问记录筛选参数必须校验：`status` 为 100–599、`country_code` 为两位字母、`code` 符合短码格式、时间使用 RFC3339 且起始不晚于结束；文本包含匹配必须转义 SQLite `LIKE` 通配符，并始终叠加成员范围，不能让筛选绕过资源归属。
 - 输入长度和范围必须有明确上限；短链目标、权重、探测间隔、状态码等复用 `internal/httpapi/targets.go` 中的常量。
 - 公开跳转 `GET /{code}` 不走后台 API 认证；后台接口使用 `requireAuth` 和管理员检查。
 - 不信任客户端传入的角色、owner、用户 ID 或审计字段。
@@ -84,6 +85,7 @@
 - 修改并发逻辑后运行 `go test -race ./...`。
 - 缓存 TTL 和容量行为明确；`Clear` 后统计计数重置符合管理页面预期。
 - 大表列表使用数据库分页（`Count` + 排序 + `Limit`/`Offset`），只对当前页记录做批量补充信息；成员日志和统计使用 SQL 子查询按 `owner_id` 过滤，不先 `Pluck` 全部短链 ID；访问记录使用 `(link_id, id)` 复合索引支持按短链过滤和倒序分页。
+- 访问日志筛选优先复用 `code`、`created_at` 与 `(link_id, id)` 索引；不要为 IP、User-Agent、Referer 的包含匹配随意新增写入放大索引。
 
 ### 2.7 可读性与函数
 
@@ -183,6 +185,7 @@
 - 每个管理列表表格必须接入 `TablePagination.vue`，支持总数、每页条数、页码和跳转。
 - 分页状态与数据量变化联动，数据刷新后回到第 1 页；空数据使用 `el-empty`。
 - 访问记录和操作审计必须使用服务端分页：切换页码、每页条数或页签时请求后端，不在前端对全量日志切片；`TablePagination` 使用接口返回的 `total`，不要在 store 或布局中预加载日志。
+- 访问记录筛选区放在卡片内容顶部、表格上方，使用 `el-form` + `FormInstance` + `:rules`：短码使用 `el-select`（`filterable`、`clearable`、`allow-create`），状态使用 `el-select`，IP、国家/地区、User-Agent、Referer 使用 `el-input`，时间范围使用 `el-date-picker` 的 `datetimerange`；所有条件按 AND 提交，点击查询或重置后页码回到 1，分页仍由服务端执行。
 - 短链列表的启用/停用列使用 `el-switch`，带加载态和 `inline-prompt`，切换失败时回滚 UI 并提示。
 - 插件列表同样使用 `el-table` + `TablePagination` + `v-loading` + `el-empty`，操作列固定右侧；启用状态使用 `el-switch`，启用前确认权限清单。
 - 访问记录和操作审计的“序号”列必须按当前排序倒序显示：最新记录序号最大，分页切换后继续正确计算。

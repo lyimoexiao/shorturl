@@ -337,6 +337,31 @@ body {
   padding: 18px 0 4px;
 }
 
+.log-filter-form {
+  margin-bottom: 16px;
+  padding: 16px 16px 0;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: var(--el-border-radius-base);
+  background: var(--el-fill-color-extra-light);
+}
+
+.log-filter-form .el-form-item {
+  margin-bottom: 14px;
+}
+
+.log-filter-form .el-select,
+.log-filter-form .el-date-editor {
+  width: 100%;
+}
+
+.log-filter-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
 .rule-editor {
   margin-top: 8px;
 }
