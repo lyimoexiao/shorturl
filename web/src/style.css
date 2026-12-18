@@ -116,7 +116,7 @@ body {
   flex-direction: column;
   width: 232px !important;
   height: 100vh;
-  overflow-y: auto;
+  overflow: hidden;
   background: var(--app-aside-bg);
   color: var(--app-aside-text);
   border-right: 1px solid var(--app-aside-border);
@@ -130,8 +130,18 @@ body {
 
 .admin-main {
   height: 100vh;
+  padding: 0;
+  overflow: hidden;
+}
+
+.admin-main-scroll {
+  height: 100%;
+}
+
+.admin-main-scroll .el-scrollbar__view {
+  box-sizing: border-box;
+  min-height: 100%;
   padding: 28px 32px;
-  overflow: auto;
 }
 
 .page-container {
@@ -153,6 +163,7 @@ body {
 .aside-brand {
   display: flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 12px;
   padding: 20px 18px;
   margin-bottom: 8px;
@@ -182,8 +193,12 @@ body {
   color: var(--app-aside-text-muted);
 }
 
-.admin-menu {
+.admin-menu-scroll {
   flex: 1;
+  min-height: 0;
+}
+
+.admin-menu {
   border-right: 0;
   background: transparent;
   --el-menu-bg-color: transparent;
@@ -210,6 +225,7 @@ body {
 .aside-footer {
   display: flex;
   align-items: center;
+  flex-shrink: 0;
   justify-content: space-between;
   gap: 12px;
   padding: 18px 16px;
@@ -685,7 +701,7 @@ body {
     margin-left: 200px;
   }
 
-  .admin-main {
+  .admin-main-scroll .el-scrollbar__view {
     padding: 20px;
   }
 

@@ -487,9 +487,9 @@ Manifest 与插件包：
 [`web/src/components/AdminLayout.vue`](../web/src/components/AdminLayout.vue) 负责：
 
 - 固定左侧 Sider，宽度 232px（1200px 以下为 200px）。
-- 品牌区、`el-menu` 导航（管理员额外显示用户、插件、审计、缓存、设置）、底部用户区。
+- 品牌区与底部用户区固定，中间 `el-menu` 导航（管理员额外显示用户、插件、审计、缓存、设置）包裹在 `el-scrollbar` 中，仅菜单滚动。
 - 底部用户下拉提供退出登录；右侧放主题切换圆形 `el-button`，带 Tooltip 和 `aria-label`。
-- 主内容区 `.admin-main` 内先渲染 `.page-heading` 标题，再渲染 `RouterView`。
+- 主内容区 `.admin-main` 内使用 `el-scrollbar`，依次渲染 `.page-heading` 标题与 `RouterView`。
 
 没有顶部 Header。页面标题由 `menuTitle` 映射到当前路由。
 

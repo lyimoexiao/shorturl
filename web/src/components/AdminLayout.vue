@@ -58,20 +58,22 @@ onMounted(async () => {
           <el-text size="small" type="info">短链管理后台</el-text>
         </div>
       </div>
-      <el-menu :default-active="activeMenu" class="admin-menu" @select="selectMenu">
-        <el-menu-item index="overview"><el-icon><DataAnalysis /></el-icon><span>总览</span></el-menu-item>
-        <el-menu-item index="links"><el-icon><Link /></el-icon><span>短链管理</span></el-menu-item>
-        <el-menu-item index="keys"><el-icon><Key /></el-icon><span>API Key</span></el-menu-item>
-        <el-menu-item index="access"><el-icon><List /></el-icon><span>访问记录</span></el-menu-item>
-        <el-menu-item index="sessions"><el-icon><Monitor /></el-icon><span>登录会话</span></el-menu-item>
-        <template v-if="isAdmin">
-          <el-menu-item index="users"><el-icon><User /></el-icon><span>用户管理</span></el-menu-item>
-          <el-menu-item index="plugins"><el-icon><Connection /></el-icon><span>插件管理</span></el-menu-item>
-          <el-menu-item index="audit"><el-icon><List /></el-icon><span>操作审计</span></el-menu-item>
-          <el-menu-item index="cache"><el-icon><Coin /></el-icon><span>缓存管理</span></el-menu-item>
-          <el-menu-item index="settings"><el-icon><Setting /></el-icon><span>系统设置</span></el-menu-item>
-        </template>
-      </el-menu>
+      <el-scrollbar class="admin-menu-scroll">
+        <el-menu :default-active="activeMenu" class="admin-menu" @select="selectMenu">
+          <el-menu-item index="overview"><el-icon><DataAnalysis /></el-icon><span>总览</span></el-menu-item>
+          <el-menu-item index="links"><el-icon><Link /></el-icon><span>短链管理</span></el-menu-item>
+          <el-menu-item index="keys"><el-icon><Key /></el-icon><span>API Key</span></el-menu-item>
+          <el-menu-item index="access"><el-icon><List /></el-icon><span>访问记录</span></el-menu-item>
+          <el-menu-item index="sessions"><el-icon><Monitor /></el-icon><span>登录会话</span></el-menu-item>
+          <template v-if="isAdmin">
+            <el-menu-item index="users"><el-icon><User /></el-icon><span>用户管理</span></el-menu-item>
+            <el-menu-item index="plugins"><el-icon><Connection /></el-icon><span>插件管理</span></el-menu-item>
+            <el-menu-item index="audit"><el-icon><List /></el-icon><span>操作审计</span></el-menu-item>
+            <el-menu-item index="cache"><el-icon><Coin /></el-icon><span>缓存管理</span></el-menu-item>
+            <el-menu-item index="settings"><el-icon><Setting /></el-icon><span>系统设置</span></el-menu-item>
+          </template>
+        </el-menu>
+      </el-scrollbar>
       <div class="aside-footer">
         <el-dropdown class="profile-dropdown" trigger="click">
           <div class="profile-trigger">
@@ -101,12 +103,14 @@ onMounted(async () => {
 
     <el-container>
       <el-main class="admin-main">
-        <div class="page-container">
-          <div class="page-heading">
-            <h1>{{ menuTitle[activeMenu] }}</h1>
+        <el-scrollbar class="admin-main-scroll">
+          <div class="page-container">
+            <div class="page-heading">
+              <h1>{{ menuTitle[activeMenu] }}</h1>
+            </div>
+            <RouterView />
           </div>
-          <RouterView />
-        </div>
+        </el-scrollbar>
       </el-main>
     </el-container>
   </el-container>
