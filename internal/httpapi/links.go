@@ -37,8 +37,9 @@ func (s *Server) listLinks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result := make([]linkResponse, 0, len(links))
+	baseURL := publicBaseURL(r, s.config.ServerURL)
 	for _, link := range links {
-		result = append(result, toLinkResponse(link, s.config.ServerURL))
+		result = append(result, toLinkResponse(link, baseURL))
 	}
 	writeJSON(w, http.StatusOK, result)
 }
@@ -101,7 +102,7 @@ func (s *Server) createLink(w http.ResponseWriter, r *http.Request) {
 		"probe_enabled":      probeEnabled,
 		"probe_status_codes": statusCodes,
 	})
-	writeJSON(w, http.StatusCreated, toLinkResponse(link, s.config.ServerURL))
+	writeJSON(w, http.StatusCreated, toLinkResponse(link, publicBaseURL(r, s.config.ServerURL)))
 }
 
 func (s *Server) updateLink(w http.ResponseWriter, r *http.Request) {
@@ -171,7 +172,7 @@ func (s *Server) updateLink(w http.ResponseWriter, r *http.Request) {
 		s.plugins.ClearResolveCache()
 	}
 	s.audit(&current.ID, "update", "link", strconv.FormatUint(id, 10), clientIP(r), nil)
-	writeJSON(w, http.StatusOK, toLinkResponse(link, s.config.ServerURL))
+	writeJSON(w, http.StatusOK, toLinkResponse(link, publicBaseURL(r, s.config.ServerURL)))
 }
 
 func (s *Server) deleteLink(w http.ResponseWriter, r *http.Request) {

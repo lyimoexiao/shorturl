@@ -26,7 +26,7 @@ func Load() Config {
 	return Config{
 		ListenAddr:      env("LISTEN_ADDR", ":8080"),
 		DataDir:         dataDir,
-		ServerURL:       env("SERVER_URL", "http://localhost:8080"),
+		ServerURL:       env("SERVER_URL", ""),
 		AdminUsername:   env("ADMIN_USERNAME", "admin"),
 		AdminPassword:   env("ADMIN_PASSWORD", "admin123456"),
 		GeoIPDB:         env("GEOIP_DB", filepath.Join(dataDir, "GeoLite2-Country.mmdb")),

@@ -70,6 +70,31 @@ func toLinkResponse(link model.Link, serverURL string) linkResponse {
 	}
 }
 
+func publicBaseURL(r *http.Request, configured string) string {
+	if value := strings.TrimSpace(configured); value != "" {
+		return strings.TrimRight(value, "/")
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	if proto := strings.ToLower(firstForwardedValue(r.Header.Get("X-Forwarded-Proto"))); proto == "http" || proto == "https" {
+		scheme = proto
+	}
+	host := firstForwardedValue(r.Header.Get("X-Forwarded-Host"))
+	if host == "" {
+		host = strings.TrimSpace(r.Host)
+	}
+	if host == "" {
+		return ""
+	}
+	return scheme + "://" + host
+}
+
+func firstForwardedValue(value string) string {
+	return strings.TrimSpace(strings.Split(value, ",")[0])
+}
+
 func decodeJSON(w http.ResponseWriter, r *http.Request, target any) bool {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
 	if err != nil {

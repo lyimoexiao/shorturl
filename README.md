@@ -91,6 +91,8 @@ go run ./cmd/server
 
 管理后台通过 `http://localhost:5173/admin/` 访问。短链接口运行在 `http://localhost:8080`。
 
+开发环境通过 Vite 代理访问时，`/api` 代理会把 Host 指向 `http://localhost:8080`，短链地址默认使用该地址。生产环境或反向代理环境下，未设置 `SERVER_URL` 时会根据当前请求的协议与 Host 生成，并识别 `X-Forwarded-Proto` 与 `X-Forwarded-Host`；如需固定公网域名，可显式配置 `SERVER_URL`。
+
 首次启动会创建管理员账户。默认用户名为 `admin`，默认密码由 `ADMIN_PASSWORD` 提供。生产环境应显式设置该变量。
 
 ## 生产构建
@@ -111,7 +113,7 @@ go run ./cmd/server
 | --- | --- | --- |
 | `LISTEN_ADDR` | `:8080` | Go 服务监听地址 |
 | `DATA_DIR` | `./data` | SQLite、默认插件目录和自动密钥文件目录 |
-| `SERVER_URL` | `http://localhost:8080` | 生成短链时使用的外部地址 |
+| `SERVER_URL` | 空（按当前请求的协议与 Host 生成） | 生成短链时使用的外部地址；未设置时使用请求 Host，并识别 `X-Forwarded-Proto` / `X-Forwarded-Host` |
 | `ADMIN_USERNAME` | `admin` | 首次启动创建的管理员用户名 |
 | `ADMIN_PASSWORD` | 内置初始值 | 首次启动创建的管理员密码 |
 | `GEOIP_DB` | `DATA_DIR/GeoLite2-Country.mmdb` | MaxMind 国家数据库路径 |

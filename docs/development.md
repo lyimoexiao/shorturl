@@ -198,6 +198,7 @@ docs/                       开发文档和项目规范
 
 目标校验：
 
+- 短链响应中的 `short_url` 优先使用显式配置的 `SERVER_URL`；未配置时根据当前请求的 TLS 状态、`Host` 以及 `X-Forwarded-Proto` / `X-Forwarded-Host` 生成，避免把外部访问地址固定成 `localhost`。
 - 静态目标只允许 `http` / `https`，且必须有 Host。
 - 插件目标必须是已安装、已启用且对当前用户可用的插件；插件配置必须完整，目标参数必须符合 Manifest 的 `target_fields`。
 - 插件解析返回地址必须再次通过 `http` / `https`、有效 Host、无凭据校验；访问日志中的 query 值统一替换为 `***`，不保存签名原文。

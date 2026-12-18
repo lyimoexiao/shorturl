@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"shorturl/internal/cache"
+	"shorturl/internal/config"
 	"shorturl/internal/model"
 	"shorturl/internal/store"
 )
@@ -71,7 +73,7 @@ func TestParsePagination(t *testing.T) {
 }
 
 func TestLogHandlersReturnEmptyPaginatedArrays(t *testing.T) {
-	server := newPaginationTestServer(t)
+	server := newTestServer(t)
 	admin := model.User{ID: 1, Username: "admin", Role: "admin", Active: true}
 	for _, testCase := range []struct {
 		name    string
@@ -98,7 +100,7 @@ func TestLogHandlersReturnEmptyPaginatedArrays(t *testing.T) {
 }
 
 func TestAuditLogsPaginationAndUsernames(t *testing.T) {
-	server := newPaginationTestServer(t)
+	server := newTestServer(t)
 	db := server.store.DB
 	admin := createTestUser(t, db, "admin", "admin")
 	member := createTestUser(t, db, "alice", "member")
@@ -178,7 +180,7 @@ func TestAuditLogsPaginationAndUsernames(t *testing.T) {
 }
 
 func TestAccessLogsPaginationAndMemberScope(t *testing.T) {
-	server := newPaginationTestServer(t)
+	server := newTestServer(t)
 	db := server.store.DB
 	admin := createTestUser(t, db, "admin", "admin")
 	member := createTestUser(t, db, "owner", "member")
@@ -257,7 +259,7 @@ func TestAccessLogsPaginationAndMemberScope(t *testing.T) {
 	}
 }
 
-func newPaginationTestServer(t *testing.T) *Server {
+func newTestServer(t *testing.T) *Server {
 	t.Helper()
 	database, err := store.Open(filepath.Join(t.TempDir(), "shorturl.db"))
 	if err != nil {
@@ -273,7 +275,7 @@ func newPaginationTestServer(t *testing.T) *Server {
 	t.Cleanup(func() {
 		_ = sqlDB.Close()
 	})
-	return &Server{store: database}
+	return NewServer(config.Config{}, database, cache.New(time.Minute))
 }
 
 func createTestUser(t *testing.T, db *gorm.DB, username, role string) model.User {
