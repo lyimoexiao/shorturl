@@ -60,8 +60,8 @@ type AuditLog struct {
 }
 
 type AccessLog struct {
-	ID          uint      `gorm:"primaryKey" json:"id"`
-	LinkID      uint      `gorm:"index" json:"link_id"`
+	ID          uint      `gorm:"primaryKey;index:idx_access_logs_link_id_id,priority:2" json:"id"`
+	LinkID      uint      `gorm:"index:idx_access_logs_link_id_id,priority:1" json:"link_id"`
 	Code        string    `gorm:"size:64;index;not null" json:"code"`
 	Status      int       `json:"status"`
 	TargetURL   string    `json:"target_url,omitempty"`

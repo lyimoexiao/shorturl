@@ -1,36 +1,101 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
-import type { AuditLog } from '../api'
-import { useAdminStore } from '../stores/admin'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
+import { api, type AccessLog, type AuditLog, type PaginatedResponse } from '../api'
 import TablePagination from './TablePagination.vue'
 
 const props = defineProps<{ kind: 'access' | 'audit' }>()
-const admin = useAdminStore()
-const rows = computed(() => props.kind === 'access' ? admin.accessLogs : admin.auditLogs)
+
+type LogRow = AccessLog | AuditLog
+
+const rows = ref<LogRow[]>([])
+const total = ref(0)
 const currentPage = ref(1)
 const pageSize = ref(20)
-const pagedRows = computed(() => rows.value.slice((currentPage.value - 1) * pageSize.value, currentPage.value * pageSize.value))
+const loading = ref(false)
 const detailVisible = ref(false)
 const activeAudit = ref<AuditLog | null>(null)
 const auditDetailText = computed(() => formatAuditDetail(activeAudit.value?.detail_json))
+let requestSequence = 0
+let activeController: AbortController | null = null
+let syncPageFromResponse = false
 
-watch(() => [props.kind, rows.value.length], () => { currentPage.value = 1 })
 watch(() => props.kind, () => {
   detailVisible.value = false
   activeAudit.value = null
+  rows.value = []
+  total.value = 0
+  cancelPendingRequest()
+  if (currentPage.value === 1)
+    void loadRows()
+  else
+    currentPage.value = 1
+})
+watch([currentPage, pageSize], ([page, size], [, previousSize]) => {
+  if (size !== previousSize && page !== 1) {
+    currentPage.value = 1
+    return
+  }
+  if (syncPageFromResponse) {
+    syncPageFromResponse = false
+    return
+  }
+  void loadRows()
 })
 
-onMounted(async () => {
-  if (props.kind === 'access') await admin.loadAccessLogs()
-  else await admin.loadAuditLogs()
+onMounted(() => {
+  void loadRows()
 })
+onBeforeUnmount(cancelPendingRequest)
+
+function cancelPendingRequest() {
+  requestSequence += 1
+  activeController?.abort()
+  activeController = null
+}
+
+async function loadRows() {
+  const sequence = ++requestSequence
+  activeController?.abort()
+  const controller = new AbortController()
+  activeController = controller
+  loading.value = true
+  try {
+    const endpoint = props.kind === 'access' ? '/access-logs' : '/audit-logs'
+    const response = await api.get<PaginatedResponse<LogRow>>(endpoint, {
+      params: { page: currentPage.value, page_size: pageSize.value },
+      signal: controller.signal,
+    })
+    if (sequence !== requestSequence)
+      return
+    const page = response.data
+    rows.value = page.items
+    total.value = page.total
+    if (page.page !== currentPage.value) {
+      syncPageFromResponse = true
+      currentPage.value = page.page
+    }
+  } catch {
+    if (sequence !== requestSequence)
+      return
+    rows.value = []
+    total.value = 0
+    ElMessage.error(props.kind === 'access' ? '加载访问记录失败' : '加载审计日志失败')
+  } finally {
+    if (sequence === requestSequence) {
+      loading.value = false
+      if (activeController === controller)
+        activeController = null
+    }
+  }
+}
 
 function formatDateTime(value?: string) {
   return value ? new Date(value).toLocaleString('zh-CN') : '-'
 }
 
 function rowNumber(index: number) {
-  return rows.value.length - ((currentPage.value - 1) * pageSize.value + index)
+  return total.value - ((currentPage.value - 1) * pageSize.value + index)
 }
 
 function auditUser(log?: AuditLog | null) {
@@ -60,10 +125,10 @@ function openAuditDetail(log: AuditLog) {
     <template #header>
       <div class="card-header">
         <el-text type="info" size="small">{{ kind === 'access' ? '按访问时间倒序展示' : '按操作时间倒序展示' }}</el-text>
-        <el-tag size="small" type="info" effect="plain">最近 500 条</el-tag>
+        <el-tag size="small" type="info" effect="plain">共 {{ total }} 条</el-tag>
       </div>
     </template>
-    <el-table :data="pagedRows" stripe height="calc(100vh - 270px)">
+    <el-table v-loading="loading" :data="rows" stripe height="calc(100vh - 270px)">
       <el-table-column label="序号" width="70" align="center">
         <template #default="scope">{{ rowNumber(scope.$index) }}</template>
       </el-table-column>
@@ -105,7 +170,7 @@ function openAuditDetail(log: AuditLog) {
       </template>
       <template #empty><el-empty :description="kind === 'access' ? '暂无访问记录' : '暂无审计日志'" /></template>
     </el-table>
-    <TablePagination v-model:current-page="currentPage" v-model:page-size="pageSize" :total="rows.length" />
+    <TablePagination v-model:current-page="currentPage" v-model:page-size="pageSize" :total="total" />
   </el-card>
 
   <el-dialog v-model="detailVisible" title="操作详情" width="680px" destroy-on-close>

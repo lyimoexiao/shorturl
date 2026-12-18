@@ -318,11 +318,17 @@ func (s *Server) auditLogs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "admin role required")
 		return
 	}
-	var logs []model.AuditLog
-	if err := s.store.DB.Order("id DESC").Limit(500).Find(&logs).Error; err != nil {
+	params, err := parsePagination(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	page, err := paginate[model.AuditLog](s.store.DB.WithContext(r.Context()).Model(&model.AuditLog{}), params)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not load audit logs")
 		return
 	}
+	logs := page.Items
 
 	userIDs := make([]uint, 0, len(logs))
 	seen := make(map[uint]struct{}, len(logs))
@@ -356,46 +362,57 @@ func (s *Server) auditLogs(w http.ResponseWriter, r *http.Request) {
 		}
 		result = append(result, item)
 	}
-	writeJSON(w, http.StatusOK, result)
+	writeJSON(w, http.StatusOK, paginatedResponse[auditLogResponse]{
+		Items:    result,
+		Total:    page.Total,
+		Page:     page.Page,
+		PageSize: page.PageSize,
+	})
 }
 
 func (s *Server) accessLogs(w http.ResponseWriter, r *http.Request) {
-	query := s.store.DB.Order("id DESC").Limit(500)
-	if !isAdmin(currentUser(r)) {
-		var linkIDs []uint
-		if err := s.store.DB.Model(&model.Link{}).Where("owner_id = ?", currentUser(r).ID).Pluck("id", &linkIDs).Error; err != nil {
-			writeError(w, http.StatusInternalServerError, "could not load access logs")
-			return
-		}
-		query = query.Where("link_id IN ?", linkIDs)
+	params, err := parsePagination(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
-	var logs []model.AccessLog
-	if err := query.Find(&logs).Error; err != nil {
+	result, err := paginate[model.AccessLog](s.accessLogScope(r), params)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not load access logs")
 		return
 	}
-	writeJSON(w, http.StatusOK, logs)
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) accessLogScope(r *http.Request) *gorm.DB {
+	query := s.store.DB.WithContext(r.Context()).Model(&model.AccessLog{})
+	current := currentUser(r)
+	if isAdmin(current) {
+		return query
+	}
+	ownedLinks := s.store.DB.WithContext(r.Context()).Model(&model.Link{}).Select("id").Where("owner_id = ?", current.ID)
+	return query.Where("link_id IN (?)", ownedLinks)
 }
 
 func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
-	query := s.store.DB.Model(&model.AccessLog{})
-	if !isAdmin(currentUser(r)) {
-		var linkIDs []uint
-		_ = s.store.DB.Model(&model.Link{}).Where("owner_id = ?", currentUser(r).ID).Pluck("id", &linkIDs).Error
-		query = query.Where("link_id IN ?", linkIDs)
-	}
 	var total int64
-	if err := query.Count(&total).Error; err != nil {
+	if err := s.accessLogScope(r).Count(&total).Error; err != nil {
 		writeError(w, http.StatusInternalServerError, "could not calculate statistics")
 		return
 	}
 	var unique int64
-	_ = query.Distinct("ip").Count(&unique).Error
-	var top []struct {
+	if err := s.accessLogScope(r).Distinct("ip").Count(&unique).Error; err != nil {
+		writeError(w, http.StatusInternalServerError, "could not calculate statistics")
+		return
+	}
+	top := make([]struct {
 		Code  string `json:"code"`
 		Count int64  `json:"count"`
+	}, 0, 10)
+	if err := s.accessLogScope(r).Select("code, COUNT(*) AS count").Group("code").Order("count DESC").Limit(10).Scan(&top).Error; err != nil {
+		writeError(w, http.StatusInternalServerError, "could not calculate statistics")
+		return
 	}
-	_ = query.Select("code, COUNT(*) AS count").Group("code").Order("count DESC").Limit(10).Scan(&top).Error
 	writeJSON(w, http.StatusOK, map[string]any{"total_visits": total, "unique_visitors": unique, "top_links": top})
 }
 

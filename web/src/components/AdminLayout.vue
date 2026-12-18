@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, watch } from 'vue'
+import { computed, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Coin, Connection, DataAnalysis, Key, Link, List, Monitor, Moon, Setting, Sunny, SwitchButton, User } from '@element-plus/icons-vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
@@ -34,15 +34,6 @@ function selectMenu(value: string) {
   router.push({ name: value as MenuKey })
 }
 
-async function loadCurrentView() {
-  try {
-    if (activeMenu.value === 'access') await admin.loadAccessLogs()
-    if (activeMenu.value === 'audit' && isAdmin.value) await admin.loadAuditLogs()
-  } catch {
-    ElMessage.error('加载页面数据失败')
-  }
-}
-
 async function logout() {
   await session.logout()
   await router.push({ name: 'login' })
@@ -55,8 +46,6 @@ onMounted(async () => {
     ElMessage.error('加载后台数据失败')
   }
 })
-
-watch(() => activeMenu.value, loadCurrentView)
 </script>
 
 <template>

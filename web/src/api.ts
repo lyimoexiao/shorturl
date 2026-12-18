@@ -93,6 +93,13 @@ export interface AuditLog {
   created_at: string
 }
 
+export interface PaginatedResponse<T> {
+  items: T[]
+  total: number
+  page: number
+  page_size: number
+}
+
 export interface CacheEntryStatus {
   key: string
   expires_at: string
