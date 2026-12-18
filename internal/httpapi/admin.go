@@ -308,68 +308,6 @@ func (s *Server) deleteAPIKey(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-type auditLogResponse struct {
-	model.AuditLog
-	Username string `json:"username,omitempty"`
-}
-
-func (s *Server) auditLogs(w http.ResponseWriter, r *http.Request) {
-	if !isAdmin(currentUser(r)) {
-		writeError(w, http.StatusForbidden, "admin role required")
-		return
-	}
-	params, err := parsePagination(r)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	page, err := paginate[model.AuditLog](s.store.DB.WithContext(r.Context()).Model(&model.AuditLog{}), params)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not load audit logs")
-		return
-	}
-	logs := page.Items
-
-	userIDs := make([]uint, 0, len(logs))
-	seen := make(map[uint]struct{}, len(logs))
-	for _, entry := range logs {
-		if entry.UserID == nil || *entry.UserID == 0 {
-			continue
-		}
-		if _, exists := seen[*entry.UserID]; exists {
-			continue
-		}
-		seen[*entry.UserID] = struct{}{}
-		userIDs = append(userIDs, *entry.UserID)
-	}
-	usernames := make(map[uint]string, len(userIDs))
-	if len(userIDs) > 0 {
-		var users []model.User
-		if err := s.store.DB.Select("id", "username").Where("id IN ?", userIDs).Find(&users).Error; err != nil {
-			writeError(w, http.StatusInternalServerError, "could not load audit log users")
-			return
-		}
-		for _, user := range users {
-			usernames[user.ID] = user.Username
-		}
-	}
-
-	result := make([]auditLogResponse, 0, len(logs))
-	for _, entry := range logs {
-		item := auditLogResponse{AuditLog: entry}
-		if entry.UserID != nil {
-			item.Username = usernames[*entry.UserID]
-		}
-		result = append(result, item)
-	}
-	writeJSON(w, http.StatusOK, paginatedResponse[auditLogResponse]{
-		Items:    result,
-		Total:    page.Total,
-		Page:     page.Page,
-		PageSize: page.PageSize,
-	})
-}
-
 func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	var total int64
 	if err := s.accessLogScope(r).Count(&total).Error; err != nil {

@@ -104,6 +104,16 @@ export interface AuditLog {
   created_at: string
 }
 
+export interface AuditLogFilters {
+  user_id?: number
+  action?: string
+  resource_type?: string
+  resource_id?: string
+  ip?: string
+  start_time?: string
+  end_time?: string
+}
+
 export interface PaginatedResponse<T> {
   items: T[]
   total: number

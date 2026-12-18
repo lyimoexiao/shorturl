@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { RefreshLeft, Search } from '@element-plus/icons-vue'
+import { ArrowDown, ArrowUp, RefreshLeft, Search } from '@element-plus/icons-vue'
 import { isAxiosError } from 'axios'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
-import { api, type AccessLog, type AccessLogFilters, type AuditLog, type PaginatedResponse } from '../api'
+import { ElCollapseTransition, ElMessage, type FormInstance, type FormRules } from 'element-plus'
+import { api, type AccessLog, type AccessLogFilters, type AuditLog, type AuditLogFilters, type PaginatedResponse } from '../api'
 import { useAdminStore } from '../stores/admin'
 import TablePagination from './TablePagination.vue'
 
@@ -19,6 +19,14 @@ interface AccessLogFilterForm {
   referer: string
   timeRange: string[]
 }
+interface AuditLogFilterForm {
+  user_id?: number
+  action: string
+  resource_type: string
+  resource_id: string
+  ip: string
+  timeRange: string[]
+}
 
 const admin = useAdminStore()
 const rows = ref<LogRow[]>([])
@@ -30,14 +38,62 @@ const detailVisible = ref(false)
 const activeAudit = ref<AuditLog | null>(null)
 const auditDetailText = computed(() => formatAuditDetail(activeAudit.value?.detail_json))
 const filterFormRef = ref<FormInstance>()
-const filterForm = reactive<AccessLogFilterForm>(emptyAccessLogFilterForm())
-const appliedFilters = ref<AccessLogFilters>({})
+const accessFilterForm = reactive<AccessLogFilterForm>(emptyAccessLogFilterForm())
+const auditFilterForm = reactive<AuditLogFilterForm>(emptyAuditLogFilterForm())
+const appliedAccessFilters = ref<AccessLogFilters>({})
+const appliedAuditFilters = ref<AuditLogFilters>({})
+const accessFiltersExpanded = ref(true)
+const auditFiltersExpanded = ref(true)
+const filtersExpanded = computed({
+  get: () => props.kind === 'access' ? accessFiltersExpanded.value : auditFiltersExpanded.value,
+  set: (value: boolean) => {
+    if (props.kind === 'access')
+      accessFiltersExpanded.value = value
+    else
+      auditFiltersExpanded.value = value
+  },
+})
+const activeAppliedFilters = computed(() => props.kind === 'access' ? appliedAccessFilters.value : appliedAuditFilters.value)
+const filterToggleText = computed(() => {
+  if (filtersExpanded.value)
+    return '收起筛选'
+  const filters = activeAppliedFilters.value
+  const hasTimeRange = Boolean(filters.start_time && filters.end_time)
+  const count = Object.entries(filters).filter(([key, value]) => {
+    if (!value)
+      return false
+    return !(hasTimeRange && key === 'end_time')
+  }).length
+  return count > 0 ? `展开筛选 (${count})` : '展开筛选'
+})
 const statusOptions = [
   { value: 302, label: '302 跳转成功' },
   { value: 403, label: '403 规则拒绝' },
   { value: 503, label: '503 解析失败' },
 ]
-const filterRules: FormRules = {
+const auditActionOptions = [
+  { value: 'create', label: 'create · 创建' },
+  { value: 'update', label: 'update · 更新' },
+  { value: 'delete', label: 'delete · 删除' },
+  { value: 'revoke', label: 'revoke · 撤销' },
+  { value: 'login', label: 'login · 登录' },
+  { value: 'logout', label: 'logout · 退出' },
+  { value: 'install', label: 'install · 安装' },
+  { value: 'upgrade', label: 'upgrade · 升级' },
+  { value: 'test', label: 'test · 测试' },
+  { value: 'clear', label: 'clear · 清除' },
+  { value: 'clear_cache', label: 'clear_cache · 清除缓存' },
+]
+const auditResourceTypeOptions = [
+  { value: 'link', label: 'link · 短链' },
+  { value: 'user', label: 'user · 用户' },
+  { value: 'api_key', label: 'api_key · API Key' },
+  { value: 'session', label: 'session · 会话' },
+  { value: 'plugin', label: 'plugin · 插件' },
+  { value: 'cache', label: 'cache · 缓存' },
+  { value: 'settings', label: 'settings · 设置' },
+]
+const accessFilterRules: FormRules = {
   code: [{
     validator: (_rule, value: string, callback) => {
       const code = value?.trim() || ''
@@ -62,6 +118,12 @@ const filterRules: FormRules = {
   user_agent: [{ max: 512, message: 'User-Agent 不能超过 512 个字符', trigger: 'blur' }],
   referer: [{ max: 2048, message: 'Referer 不能超过 2048 个字符', trigger: 'blur' }],
 }
+const auditFilterRules: FormRules = {
+  action: [{ max: 64, message: '动作不能超过 64 个字符', trigger: ['blur', 'change'] }],
+  resource_type: [{ max: 64, message: '资源类型不能超过 64 个字符', trigger: ['blur', 'change'] }],
+  resource_id: [{ max: 128, message: '资源 ID 不能超过 128 个字符', trigger: 'blur' }],
+  ip: [{ max: 64, message: 'IP 不能超过 64 个字符', trigger: 'blur' }],
+}
 const shortCodeOptions = computed(() => {
   const codes = new Set(admin.links.map(link => link.code))
   if (props.kind === 'access') {
@@ -72,7 +134,23 @@ const shortCodeOptions = computed(() => {
   }
   return [...codes].sort((left, right) => left.localeCompare(right))
 })
-const tableHeight = computed(() => props.kind === 'access' ? 'calc(100vh - 520px)' : 'calc(100vh - 270px)')
+const auditUserOptions = computed(() => {
+  const users = new Map<number, string>()
+  for (const user of admin.users)
+    users.set(user.id, user.username)
+  if (props.kind === 'audit') {
+    for (const row of rows.value) {
+      if ('action' in row && row.user_id && !users.has(row.user_id))
+        users.set(row.user_id, `已删除用户 #${row.user_id}`)
+    }
+  }
+  if (typeof auditFilterForm.user_id === 'number' && !users.has(auditFilterForm.user_id))
+    users.set(auditFilterForm.user_id, `用户 #${auditFilterForm.user_id}`)
+  return [...users.entries()]
+    .map(([value, label]) => ({ value, label }))
+    .sort((left, right) => left.label.localeCompare(right.label))
+})
+const tableHeight = computed(() => filtersExpanded.value ? 'calc(100vh - 520px)' : 'calc(100vh - 270px)')
 let requestSequence = 0
 let activeController: AbortController | null = null
 let syncPageFromResponse = false
@@ -123,22 +201,33 @@ function emptyAccessLogFilterForm(): AccessLogFilterForm {
   }
 }
 
+function emptyAuditLogFilterForm(): AuditLogFilterForm {
+  return {
+    user_id: undefined,
+    action: '',
+    resource_type: '',
+    resource_id: '',
+    ip: '',
+    timeRange: [],
+  }
+}
+
 function buildAccessLogFilters(): AccessLogFilters {
   const filters: AccessLogFilters = {}
-  const code = (filterForm.code || '').trim()
-  const ip = (filterForm.ip || '').trim()
-  const countryCode = (filterForm.country_code || '').trim().toUpperCase()
-  const userAgent = (filterForm.user_agent || '').trim()
-  const referer = (filterForm.referer || '').trim()
-  filterForm.code = code
-  filterForm.ip = ip
-  filterForm.country_code = countryCode
-  filterForm.user_agent = userAgent
-  filterForm.referer = referer
+  const code = (accessFilterForm.code || '').trim()
+  const ip = (accessFilterForm.ip || '').trim()
+  const countryCode = (accessFilterForm.country_code || '').trim().toUpperCase()
+  const userAgent = (accessFilterForm.user_agent || '').trim()
+  const referer = (accessFilterForm.referer || '').trim()
+  accessFilterForm.code = code
+  accessFilterForm.ip = ip
+  accessFilterForm.country_code = countryCode
+  accessFilterForm.user_agent = userAgent
+  accessFilterForm.referer = referer
   if (code)
     filters.code = code
-  if (typeof filterForm.status === 'number')
-    filters.status = filterForm.status
+  if (typeof accessFilterForm.status === 'number')
+    filters.status = accessFilterForm.status
   if (ip)
     filters.ip = ip
   if (countryCode)
@@ -147,8 +236,38 @@ function buildAccessLogFilters(): AccessLogFilters {
     filters.user_agent = userAgent
   if (referer)
     filters.referer = referer
-  if (Array.isArray(filterForm.timeRange) && filterForm.timeRange.length === 2) {
-    const [startTime, endTime] = filterForm.timeRange
+  if (Array.isArray(accessFilterForm.timeRange) && accessFilterForm.timeRange.length === 2) {
+    const [startTime, endTime] = accessFilterForm.timeRange
+    if (startTime && endTime) {
+      filters.start_time = startTime
+      filters.end_time = endTime
+    }
+  }
+  return filters
+}
+
+function buildAuditLogFilters(): AuditLogFilters {
+  const filters: AuditLogFilters = {}
+  const action = (auditFilterForm.action || '').trim()
+  const resourceType = (auditFilterForm.resource_type || '').trim()
+  const resourceID = (auditFilterForm.resource_id || '').trim()
+  const ip = (auditFilterForm.ip || '').trim()
+  auditFilterForm.action = action
+  auditFilterForm.resource_type = resourceType
+  auditFilterForm.resource_id = resourceID
+  auditFilterForm.ip = ip
+  if (typeof auditFilterForm.user_id === 'number')
+    filters.user_id = auditFilterForm.user_id
+  if (action)
+    filters.action = action
+  if (resourceType)
+    filters.resource_type = resourceType
+  if (resourceID)
+    filters.resource_id = resourceID
+  if (ip)
+    filters.ip = ip
+  if (Array.isArray(auditFilterForm.timeRange) && auditFilterForm.timeRange.length === 2) {
+    const [startTime, endTime] = auditFilterForm.timeRange
     if (startTime && endTime) {
       filters.start_time = startTime
       filters.end_time = endTime
@@ -170,14 +289,22 @@ async function applyFilters() {
   const valid = await filterFormRef.value.validate().catch(() => false)
   if (!valid)
     return
-  appliedFilters.value = buildAccessLogFilters()
+  if (props.kind === 'access')
+    appliedAccessFilters.value = buildAccessLogFilters()
+  else
+    appliedAuditFilters.value = buildAuditLogFilters()
   refreshFirstPage()
 }
 
 function resetFilters() {
-  Object.assign(filterForm, emptyAccessLogFilterForm())
+  if (props.kind === 'access') {
+    Object.assign(accessFilterForm, emptyAccessLogFilterForm())
+    appliedAccessFilters.value = {}
+  } else {
+    Object.assign(auditFilterForm, emptyAuditLogFilterForm())
+    appliedAuditFilters.value = {}
+  }
   filterFormRef.value?.clearValidate()
-  appliedFilters.value = {}
   refreshFirstPage()
 }
 
@@ -193,7 +320,7 @@ async function loadRows() {
       params: {
         page: currentPage.value,
         page_size: pageSize.value,
-        ...(props.kind === 'access' ? appliedFilters.value : {}),
+        ...activeAppliedFilters.value,
       },
       signal: controller.signal,
     })
@@ -257,80 +384,157 @@ function openAuditDetail(log: AuditLog) {
     <template #header>
       <div class="card-header">
         <el-text type="info" size="small">{{ kind === 'access' ? '按访问时间倒序展示' : '按操作时间倒序展示' }}</el-text>
-        <el-tag size="small" type="info" effect="plain">共 {{ total }} 条</el-tag>
+        <el-space :size="8" align="center">
+          <el-tag size="small" type="info" effect="plain">共 {{ total }} 条</el-tag>
+          <el-button
+            link
+            type="primary"
+            :icon="filtersExpanded ? ArrowUp : ArrowDown"
+            :aria-expanded="filtersExpanded"
+            @click="filtersExpanded = !filtersExpanded"
+          >
+            {{ filterToggleText }}
+          </el-button>
+        </el-space>
       </div>
     </template>
-    <el-form
-      v-if="kind === 'access'"
-      ref="filterFormRef"
-      :model="filterForm"
-      :rules="filterRules"
-      class="log-filter-form"
-      label-position="top"
-      @submit.prevent="applyFilters"
-    >
-      <el-row :gutter="12">
-        <el-col :xs="24" :sm="12" :lg="6">
-          <el-form-item label="短码" prop="code">
-            <el-select
-              v-model="filterForm.code"
-              filterable
-              clearable
-              allow-create
-              default-first-option
-              :reserve-keyword="false"
-              placeholder="选择或输入后回车"
-            >
-              <el-option v-for="code in shortCodeOptions" :key="code" :label="code" :value="code" />
-            </el-select>
-          </el-form-item>
-        </el-col>
-        <el-col :xs="24" :sm="12" :lg="6">
-          <el-form-item label="状态" prop="status">
-            <el-select v-model="filterForm.status" clearable placeholder="全部状态">
-              <el-option v-for="option in statusOptions" :key="option.value" :label="option.label" :value="option.value" />
-            </el-select>
-          </el-form-item>
-        </el-col>
-        <el-col :xs="24" :sm="12" :lg="6">
-          <el-form-item label="IP" prop="ip">
-            <el-input v-model="filterForm.ip" clearable placeholder="包含匹配" />
-          </el-form-item>
-        </el-col>
-        <el-col :xs="24" :sm="12" :lg="6">
-          <el-form-item label="国家/地区" prop="country_code">
-            <el-input v-model="filterForm.country_code" clearable maxlength="2" placeholder="如 CN" />
-          </el-form-item>
-        </el-col>
-        <el-col :xs="24" :sm="12" :lg="6">
-          <el-form-item label="User-Agent" prop="user_agent">
-            <el-input v-model="filterForm.user_agent" clearable placeholder="包含匹配" />
-          </el-form-item>
-        </el-col>
-        <el-col :xs="24" :sm="12" :lg="6">
-          <el-form-item label="Referer" prop="referer">
-            <el-input v-model="filterForm.referer" clearable placeholder="包含匹配" />
-          </el-form-item>
-        </el-col>
-        <el-col :xs="24" :sm="24" :lg="12">
-          <el-form-item label="访问时间" prop="timeRange">
-            <el-date-picker
-              v-model="filterForm.timeRange"
-              type="datetimerange"
-              value-format="YYYY-MM-DDTHH:mm:ssZ"
-              range-separator="至"
-              start-placeholder="开始时间"
-              end-placeholder="结束时间"
-              unlink-panels
-            />
-          </el-form-item>
-        </el-col>
-      </el-row>
-      <div class="log-filter-actions">
-        <el-button type="primary" native-type="submit" :icon="Search" :loading="loading">查询</el-button>
-        <el-button :icon="RefreshLeft" @click="resetFilters">重置</el-button>
+    <ElCollapseTransition>
+      <div v-show="filtersExpanded">
+        <el-form
+          :key="kind"
+          ref="filterFormRef"
+          :model="kind === 'access' ? accessFilterForm : auditFilterForm"
+          :rules="kind === 'access' ? accessFilterRules : auditFilterRules"
+          class="log-filter-form"
+          label-position="top"
+          @submit.prevent="applyFilters"
+        >
+          <el-row v-if="kind === 'access'" :gutter="12">
+            <el-col :xs="24" :sm="12" :lg="6">
+              <el-form-item label="短码" prop="code">
+                <el-select
+                  v-model="accessFilterForm.code"
+                  filterable
+                  clearable
+                  allow-create
+                  default-first-option
+                  :reserve-keyword="false"
+                  placeholder="选择或输入后回车"
+                >
+                  <el-option v-for="code in shortCodeOptions" :key="code" :label="code" :value="code" />
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12" :lg="6">
+              <el-form-item label="状态" prop="status">
+                <el-select v-model="accessFilterForm.status" clearable placeholder="全部状态">
+                  <el-option v-for="option in statusOptions" :key="option.value" :label="option.label" :value="option.value" />
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12" :lg="6">
+              <el-form-item label="IP" prop="ip">
+                <el-input v-model="accessFilterForm.ip" clearable placeholder="包含匹配" />
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12" :lg="6">
+              <el-form-item label="国家/地区" prop="country_code">
+                <el-input v-model="accessFilterForm.country_code" clearable maxlength="2" placeholder="如 CN" />
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12" :lg="6">
+              <el-form-item label="User-Agent" prop="user_agent">
+                <el-input v-model="accessFilterForm.user_agent" clearable placeholder="包含匹配" />
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12" :lg="6">
+              <el-form-item label="Referer" prop="referer">
+                <el-input v-model="accessFilterForm.referer" clearable placeholder="包含匹配" />
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="24" :lg="12">
+              <el-form-item label="访问时间" prop="timeRange">
+                <el-date-picker
+                  v-model="accessFilterForm.timeRange"
+                  type="datetimerange"
+                  value-format="YYYY-MM-DDTHH:mm:ssZ"
+                  range-separator="至"
+                  start-placeholder="开始时间"
+                  end-placeholder="结束时间"
+                  unlink-panels
+                />
+              </el-form-item>
+            </el-col>
+          </el-row>
+          <el-row v-else :gutter="12">
+            <el-col :xs="24" :sm="12" :lg="6">
+              <el-form-item label="操作用户" prop="user_id">
+                <el-select v-model="auditFilterForm.user_id" filterable clearable placeholder="全部用户">
+                  <el-option v-for="user in auditUserOptions" :key="user.value" :label="user.label" :value="user.value" />
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12" :lg="6">
+              <el-form-item label="动作" prop="action">
+                <el-select
+                  v-model="auditFilterForm.action"
+                  filterable
+                  clearable
+                  allow-create
+                  default-first-option
+                  :reserve-keyword="false"
+                  placeholder="选择或输入后回车"
+                >
+                  <el-option v-for="option in auditActionOptions" :key="option.value" :label="option.label" :value="option.value" />
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12" :lg="6">
+              <el-form-item label="资源类型" prop="resource_type">
+                <el-select
+                  v-model="auditFilterForm.resource_type"
+                  filterable
+                  clearable
+                  allow-create
+                  default-first-option
+                  :reserve-keyword="false"
+                  placeholder="选择或输入后回车"
+                >
+                  <el-option v-for="option in auditResourceTypeOptions" :key="option.value" :label="option.label" :value="option.value" />
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12" :lg="6">
+              <el-form-item label="资源 ID" prop="resource_id">
+                <el-input v-model="auditFilterForm.resource_id" clearable placeholder="包含匹配" />
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12" :lg="6">
+              <el-form-item label="IP" prop="ip">
+                <el-input v-model="auditFilterForm.ip" clearable placeholder="包含匹配" />
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="24" :lg="12">
+              <el-form-item label="操作时间" prop="timeRange">
+                <el-date-picker
+                  v-model="auditFilterForm.timeRange"
+                  type="datetimerange"
+                  value-format="YYYY-MM-DDTHH:mm:ssZ"
+                  range-separator="至"
+                  start-placeholder="开始时间"
+                  end-placeholder="结束时间"
+                  unlink-panels
+                />
+              </el-form-item>
+            </el-col>
+          </el-row>
+          <div class="log-filter-actions">
+            <el-button type="primary" native-type="submit" :icon="Search" :loading="loading">查询</el-button>
+            <el-button :icon="RefreshLeft" @click="resetFilters">重置</el-button>
+          </div>
+        </el-form>
       </div>
-    </el-form>
+    </ElCollapseTransition>
     <el-table v-loading="loading" :data="rows" stripe :height="tableHeight">
       <el-table-column label="序号" width="70" align="center">
         <template #default="scope">{{ rowNumber(scope.$index) }}</template>

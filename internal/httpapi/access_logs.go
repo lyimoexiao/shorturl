@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	maxAccessLogIPFilterLength        = 64
+	maxLogIPFilterLength              = 64
 	maxAccessLogUserAgentFilterLength = 512
 	maxAccessLogRefererFilterLength   = 2048
 )
@@ -65,7 +65,7 @@ func parseAccessLogFilters(query url.Values) (accessLogFilters, error) {
 	var filters accessLogFilters
 	var err error
 
-	code, present, err := accessLogQueryValue(query, "code")
+	code, present, err := logQueryValue(query, "code")
 	if err != nil {
 		return accessLogFilters{}, err
 	}
@@ -76,7 +76,7 @@ func parseAccessLogFilters(query url.Values) (accessLogFilters, error) {
 		filters.Code = code
 	}
 
-	statusValue, present, err := accessLogQueryValue(query, "status")
+	statusValue, present, err := logQueryValue(query, "status")
 	if err != nil {
 		return accessLogFilters{}, err
 	}
@@ -91,12 +91,12 @@ func parseAccessLogFilters(query url.Values) (accessLogFilters, error) {
 		filters.Status = status
 	}
 
-	filters.IP, err = accessLogTextFilter(query, "ip", maxAccessLogIPFilterLength)
+	filters.IP, err = logTextFilter(query, "ip", maxLogIPFilterLength)
 	if err != nil {
 		return accessLogFilters{}, err
 	}
 
-	countryCode, present, err := accessLogQueryValue(query, "country_code")
+	countryCode, present, err := logQueryValue(query, "country_code")
 	if err != nil {
 		return accessLogFilters{}, err
 	}
@@ -107,20 +107,20 @@ func parseAccessLogFilters(query url.Values) (accessLogFilters, error) {
 		filters.CountryCode = strings.ToUpper(countryCode)
 	}
 
-	filters.UserAgent, err = accessLogTextFilter(query, "user_agent", maxAccessLogUserAgentFilterLength)
+	filters.UserAgent, err = logTextFilter(query, "user_agent", maxAccessLogUserAgentFilterLength)
 	if err != nil {
 		return accessLogFilters{}, err
 	}
-	filters.Referer, err = accessLogTextFilter(query, "referer", maxAccessLogRefererFilterLength)
+	filters.Referer, err = logTextFilter(query, "referer", maxAccessLogRefererFilterLength)
 	if err != nil {
 		return accessLogFilters{}, err
 	}
 
-	filters.StartTime, err = parseAccessLogTimeFilter(query, "start_time")
+	filters.StartTime, err = parseLogTimeFilter(query, "start_time")
 	if err != nil {
 		return accessLogFilters{}, err
 	}
-	filters.EndTime, err = parseAccessLogTimeFilter(query, "end_time")
+	filters.EndTime, err = parseLogTimeFilter(query, "end_time")
 	if err != nil {
 		return accessLogFilters{}, err
 	}
@@ -131,8 +131,8 @@ func parseAccessLogFilters(query url.Values) (accessLogFilters, error) {
 	return filters, nil
 }
 
-func accessLogTextFilter(query url.Values, key string, maxLength int) (string, error) {
-	value, present, err := accessLogQueryValue(query, key)
+func logTextFilter(query url.Values, key string, maxLength int) (string, error) {
+	value, present, err := logQueryValue(query, key)
 	if err != nil || !present {
 		return "", err
 	}
@@ -142,7 +142,7 @@ func accessLogTextFilter(query url.Values, key string, maxLength int) (string, e
 	return value, nil
 }
 
-func accessLogQueryValue(query url.Values, key string) (string, bool, error) {
+func logQueryValue(query url.Values, key string) (string, bool, error) {
 	values, exists := query[key]
 	if !exists {
 		return "", false, nil
@@ -157,8 +157,8 @@ func accessLogQueryValue(query url.Values, key string) (string, bool, error) {
 	return value, true, nil
 }
 
-func parseAccessLogTimeFilter(query url.Values, key string) (*time.Time, error) {
-	value, present, err := accessLogQueryValue(query, key)
+func parseLogTimeFilter(query url.Values, key string) (*time.Time, error) {
+	value, present, err := logQueryValue(query, key)
 	if err != nil || !present {
 		return nil, err
 	}

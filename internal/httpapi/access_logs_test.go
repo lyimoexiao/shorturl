@@ -260,7 +260,7 @@ func TestAccessLogsRejectsInvalidFilters(t *testing.T) {
 		{name: "status above range", params: url.Values{"status": {"600"}}},
 		{name: "empty status", params: url.Values{"status": {""}}},
 		{name: "duplicate status", params: url.Values{"status": {"302", "403"}}},
-		{name: "long ip", params: url.Values{"ip": {strings.Repeat("1", maxAccessLogIPFilterLength+1)}}},
+		{name: "long ip", params: url.Values{"ip": {strings.Repeat("1", maxLogIPFilterLength+1)}}},
 		{name: "empty ip", params: url.Values{"ip": {""}}},
 		{name: "long country code", params: url.Values{"country_code": {"CHN"}}},
 		{name: "non letter country code", params: url.Values{"country_code": {"C1"}}},
