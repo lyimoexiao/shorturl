@@ -244,10 +244,10 @@ Passkey（WebAuthn，实现位于 [`internal/httpapi/passkeys.go`](../internal/h
    - 写回缓存时使用单链 `cache_ttl_seconds`（大于 0 时），否则使用系统设置 `cache_ttl_seconds`。
 3. 域名短链与通用短链均不存在时，渲染 `page.render` 的 `not_found` 页面并返回 404，不写访问记录；无插件时回退 404 纯文本。
 4. 短链停用或已过期时记录 403 访问并渲染 `forbidden` 页面；无插件时回退 403 文本。
-5. 获取请求地域（如已加载 GeoIP，包含国家代码、国家名称、省/直辖市、城市、区县），先按优先级执行 GeoIP、UA、Referer 规则。任一 `deny` 规则命中或允许列表未命中时记录 403 并渲染 `forbidden` 页面，不调用目标插件。
-6. 命中带合法静态 `target_url` 的最高优先级规则时确定目标地址；否则使用 `balancer.SelectWithProbe` 从静态 URL / 插件目标中选择目标，插件目标解析失败时记录 503 并渲染 `error` 页面，不向访问者暴露上游错误。
+5. 获取请求地域（如已加载 GeoIP，包含国家代码、国家名称、省/直辖市、城市、区县），按优先级执行 GeoIP、UA、Referer 与插件规则。`deny` 规则命中或 UA/Referer allow 列表未命中时记录 403 并渲染 `forbidden` 页面；插件返回 `page` 时记录 200 并直接返回挑战/中间页 HTML；插件返回 `error` 或求值失败时记录 503，不调用目标插件。
+6. 命中带合法静态 `target_url` 的最高优先级规则（内置规则或返回 `matched: true` 的插件规则）时确定目标地址；否则使用 `balancer.SelectWithProbe` 从静态 URL / 插件目标中选择目标，插件目标解析失败时记录 503 并渲染 `error` 页面，不向访问者暴露上游错误。
 7. 如果未解析出有效目标，记录 503 并渲染 `error` 页面，不向访问者暴露内部状态。
-8. 执行已启用插件的 `request.guard` 链：`allow` 继续；`page` 返回插件 HTML（状态 200 并记录访问）；`deny` 返回 403 并渲染 `forbidden` 页面（可使用插件提供的脱敏文案）；`error` 或插件异常返回 503。
+8. 执行已启用插件的 `request.guard` 链：`allow` 继续；`page` 返回插件 HTML（状态 200 并记录访问）；`deny` 返回 403 并渲染 `forbidden` 页面（可使用插件提供的脱敏文案）；`error` 或插件异常返回 503。当前短链配置了某插件的规则时，该短链跳过同一插件的全局 `request.guard`，由规则决定动作，避免重复挑战。
 9. 成功时 302 跳转到最终地址，并记录状态码、请求域名、IP、国家地区（国家 + 省/市/区县）、UA、Referer、脱敏后的目标地址和时间。
 10. 访问记录受 `access_log_enabled` 和 `access_log_sample_rate` 控制：关闭后不写记录，采样率小于 100 时按概率记录；无效短码 404 始终不写访问记录。
 
@@ -263,27 +263,35 @@ Passkey（WebAuthn，实现位于 [`internal/httpapi/passkeys.go`](../internal/h
 - 绑定域名的短链 `short_url` 使用请求/配置推导出的协议与绑定域名（保留端口）拼成 `scheme://<domain>/<code>`；绑定域名必须经 `linkutil.NormalizeDomain` 规范化，若已启用 `domain.registry` 插件则只允许其注册域名。
 - 静态目标只允许 `http` / `https`，且必须有 Host。
 - 插件目标必须是已安装、已启用且对当前用户可用的插件；插件配置必须完整，目标参数必须符合 Manifest 的 `target_fields`。
+- 插件规则必须是已安装、已启用且对当前用户可用的插件，并声明 `rule.evaluate`；插件配置必须完整，规则参数必须符合 Manifest 的 `rule_fields`。规则求值失败、插件停用或配置不完整时公开跳转安全失败为 503。
 - 插件解析返回地址必须再次通过 `http` / `https`、有效 Host、无凭据校验；访问日志中的 query 值统一替换为 `***`，不保存签名原文。
 - `single` 恰好 1 个目标；`round_robin` / `failover` 至少 2 个目标；最多 20 个目标。
 - 自定义短码仅允许 `[A-Za-z0-9_-]`，长度 2–64；留空自动生成 `default_code_length`（默认 7）位随机短码。
 - 单链 `cache_ttl_seconds` 允许 0–86400；0 表示跟随全局默认缓存 TTL。
 
-### 6.3 GeoIP 与地域数据、UA 与 Referer 规则
+### 6.3 GeoIP 与地域数据、UA / Referer / 插件规则
 
 规则结构见 `model.Rule`，接口与前端编辑器字段一致：
 
-- `type`: `geo`、`ua`、`ref`
-- `mode`: `allow` 或 `deny`（非 geo 规则）
-- `pattern`: UA/Referer 匹配内容；`/regex/` 形式按正则匹配，否则按大小写不敏感的包含匹配
+- `type`: `geo`、`ua`、`ref`、`plugin`
+- `mode`: `allow` 或 `deny`（`ua` / `ref` 规则必填）
+- `pattern`: UA/Referer 匹配内容；`/regex/` 形式按正则匹配，否则按大小写不敏感的包含匹配（`ua` / `ref` 必填）
 - `country_code`: ISO 国家/地区代码（geo 规则；匹配仍以两位代码为准）
+- `plugin_id`: `type = "plugin"` 时引用的插件 ID
+- `config`: `type = "plugin"` 时的规则参数，符合 Manifest `rule_fields` Schema；规则字段不允许标记为 `secret`
 - `target_url`: 命中后可选覆盖的静态目标地址
 - `priority`: 数字越大优先级越高，使用稳定降序排序
+- 短链最多配置 64 条规则，优先级范围为 0–9999，规则匹配内容最长 2048 字节，目标 URL 最长 4096 字节。
 
 匹配语义：
 
 - `deny` 规则命中立即返回 403。
 - 某一类型（UA 或 Referer）存在 `allow` 规则时，只有命中至少一条同类型 allow 规则的请求才允许继续；否则在遍历结束后返回 403。
-- 命中的规则若配置了合法静态 `target_url`，最高优先级的一条覆盖基础路由选择结果。
+- 内置规则命中后若配置了合法静态 `target_url`，最高优先级的一条覆盖基础路由选择结果。
+- 插件规则在对应优先级调用 `rule_evaluate`，输入包含规则配置、白名单请求上下文、`plugin_id`、`clearance`、`challenge_endpoint` 与 `plugin_base_path`；此时 `target_url` 尚未确定，不传入该字段。
+- 插件规则输出 `action` 为 `allow`、`deny`、`page`、`error`。`allow` 继续求值后续规则，`deny` 返回 403 并可使用脱敏消息，`page` 直接返回 200 HTML，`error` 或插件异常返回 503。
+- 插件规则返回 `matched: true` 且动作为 `allow` 或 `page` 时，规则的合法静态 `target_url` 会写入该次规则结果（`allow` 时覆盖基础路由选择结果，`page` 时用于访问记录）；未命中（`matched: false`）不会覆盖目标。
+- 同一短链存在引用某插件的规则时，该短链不再执行该插件的全局 `request.guard`；其他未配置该规则短链仍按全局守卫工作。
 - 规则先于插件解析执行，被规则拒绝的请求不会调用插件或 OpenList。
 - GeoIP、访问记录、审计和会话的客户端 IP 均使用同一 `client_ip_source` 配置（默认 `auto` 优先读取 `CF-Connecting-IP`、`X-Real-IP`、`X-Forwarded-For`，再回退到 `RemoteAddr`；可切换为仅直连地址、指定代理头或 `client_ip_header` 自定义请求头）。只有服务位于可信反向代理之后时才应信任代理头。
 - 未加载 GeoIP 数据库时，geo 规则不会命中，但服务仍可正常运行。
@@ -360,9 +368,9 @@ Manifest 与插件包：
 
 - 当前 `manifest_version = 1`、`api_version = "1"`、`runtime = "wasm"`。
 - 插件 ID 为 3–64 位小写字母、数字、点、下划线或连字符；版本必须为 SemVer；入口必须是顶层 `.wasm` 文件名。
-- 支持的扩展点：`target.resolve`、`page.render`、`request.guard`、`challenge.verify`、`resource.browse`、`http.handle`、`domain.registry`，至少声明一个。`challenge.verify` 依赖 `request.guard`，`request.guard` 依赖 `request.read`，`admin_pages` 依赖 `http.handle`。
+- 支持的扩展点：`target.resolve`、`rule.evaluate`、`page.render`、`request.guard`、`challenge.verify`、`resource.browse`、`http.handle`、`domain.registry`，至少声明一个。`challenge.verify` 依赖 `request.guard` 或 `rule.evaluate`；`request.guard` 与 `rule.evaluate` 依赖 `request.read`；`admin_pages` 依赖 `http.handle`。
 - 支持权限：`http.request`、`secrets.read`、`kv.readwrite`、`request.read`、`links.write`；`links.write` 允许插件通过宿主函数创建短链。
-- 配置字段与目标字段支持 `string`、`number`、`integer`、`boolean`、`select` 和 `list`，可带默认值、URI 格式、正则、上下限和选项；`secret` 仅允许用于配置字段中的字符串字段。
+- 配置字段、目标字段与规则字段（`config_fields` / `target_fields` / `rule_fields`）支持 `string`、`number`、`integer`、`boolean`、`select` 和 `list`，可带默认值、URI 格式、正则、上下限和选项；`secret` 仅允许用于配置字段中的字符串字段，目标字段与规则字段不允许密钥。
 - `list` 字段必须声明 `item_fields`、`item_key_field`、可选的 `min_items` / `max_items` 和 `min_items` 校验；条目键在列表内唯一；不能嵌套 `list`。列表条目内允许 `secret` 字段，密钥路径规范化为 `列表字段.条目标识.子字段`。
 - `secret_fields` 由宿主从顶层及列表条目中的 `secret: true` 字段规范化生成，并要求 `secrets.read`。
 - `http.request` 必须声明 `allowed_hosts` 或 `allowed_host_fields`；`allowed_host_fields` 支持引用字符串字段或 `列表字段.子字段`；`allow_private_network_field` 必须指向布尔配置字段。
@@ -375,11 +383,12 @@ Manifest 与插件包：
 运行时与宿主能力：
 
 - 使用 Extism Go SDK/Wazero，开启 WASI，禁用插件日志输出。
-- 按 Manifest 扩展导出：`target_resolve`、`page_render`、`request_guard`、`challenge_verify`、`browse_list`、`http_handle`，以及所有插件均可实现的 `test_connection`；输入/输出为 JSON；`pdk.GetConfig` 读取 Manifest 声明的配置字段（含已合并的嵌套密钥）。
+- 按 Manifest 扩展导出：`target_resolve`、`rule_evaluate`、`page_render`、`request_guard`、`challenge_verify`、`browse_list`、`http_handle`，以及所有插件均可实现的 `test_connection`；输入/输出为 JSON；`pdk.GetConfig` 读取 Manifest 声明的配置字段（含已合并的嵌套密钥）。
 - `secrets.read` 未授权时，宿主导出配置前删除所有密钥字段。
 - `request.read` 未授权时，宿主不传入请求上下文；授权时通过白名单提供 `link_code`、`code`、`target_url`、`country_code`、`client_ip`、`user_agent`、`referer`、`path`、`method`、`host`、`base_url`。
 - `page.render` 输入 `{page, context}`，支持 `home`、`forbidden`、`not_found`、`error`（503）；页面上下文包含 `page`、`status`、`code`、`path`、`host`、`base_url`、`message`，声明 `request.read` 时再附加白名单请求字段。返回 HTML 最大 512 KiB，必须为 UTF-8 且非空；宿主会对已知密钥脱敏。
 - `request.guard` 输入 `{context}`，上下文额外包含 `plugin_id`、`clearance`、`challenge_endpoint`、`plugin_base_path`；返回 `action` 为 `allow`、`page`（自定义 HTML）、`deny`（消息）或 `error`。
+- `rule.evaluate` 输入 `{rule_config, context}`；上下文按 `request.read` 白名单过滤，并额外提供 `plugin_id`、`clearance`（验证通过 Cookie 是否有效）、`challenge_endpoint` 与 `plugin_base_path`。输出 `{action: "allow"|"deny"|"page"|"error", matched, html, message}`：`page` 返回 200 HTML，`deny` 返回 403，`error` 或插件异常返回 503；`matched: true` 且动作为 `allow`/`page` 时应用规则的静态 `target_url`（`allow` 覆盖跳转目标，`page` 写入访问记录）。返回 HTML 与消息会校验 UTF-8、大小上限并对已知密钥脱敏。
 - `challenge.verify` 输入 `{token, context}`，返回 `{ok, clearance_ttl_seconds, error_code, message}`；宿主将有效期限制在 60 秒–24 小时，并签发绑定插件 ID 与配置修订号的 HMAC Cookie；配置修订变化后旧 Cookie 自动失效。
 - `resource.browse` 输入 `{source, path, page, page_size}`，返回 `{ok, sources, source, path, parent, entries, total, page, page_size}`；宿主限制来源最多 32 个、路径 4096 字节、单页最多 100 条、单次响应条目最多 200 条，并将目录设置为不可选、文件设置为可选。
 - `http.handle` 输入 `{method, path, query, body, content_type, context}`，上下文只含 `plugin_id`、`plugin_base_path`、`admin`、`host`、`request_host`、`base_url` 以及声明 `request.read` 时的白名单请求字段，不传递用户 ID、用户名或角色。返回状态码 200–499、Content-Type 仅允许 `text/html`、`application/json`、`text/plain`，响应体最大 512 KiB；插件应自行检查 `context.admin` 以区分管理员与公开接口。
@@ -398,7 +407,7 @@ Manifest 与插件包：
 3. 测试：调用 `test_connection`，记录测试时间、状态和脱敏后的步骤结果；可在请求体传入 `target_config` 以测试指定目标参数。
 4. 启用：要求配置完整、WASM 文件存在且能加载；成功后状态为 `ready`。启用前界面展示权限确认。
 5. 升级：校验同 ID 新包，保留仍存在的非敏感配置和密钥字段；若权限、主机限制、密钥字段或内网开关定义发生变化，升级后自动禁用，等待管理员重新确认。
-6. 停用/删除：停用关闭运行时并清理解析缓存；删除要求插件已禁用且未被任何短链引用，同时删除密钥记录和包目录。
+6. 停用/删除：停用关闭运行时并清理解析缓存；删除要求插件已禁用且未被任何短链目标或规则引用，同时删除密钥记录和包目录。
 7. 手动清缓存：关闭该插件运行时、清空 token 等运行时变量，并删除该插件的解析缓存。
 
 ### 6.7 操作审计、访问记录与统计
@@ -461,12 +470,13 @@ Manifest 与插件包：
 - 模板支持 `{{status}}`、`{{title}}`、`{{code}}`、`{{path}}`、`{{message}}` 占位符并转义输出；内置模板跟随 `prefers-color-scheme` 并支持宿主传入的 `theme`。
 - 与公共短链插件同时接管 `/` 时，前一个启用的 `home` 页面生效；默认页未启用时 `/` 返回 404，绝不跳转 `/admin/`。
 
-### 7.3 验证挑战（`official.challenge` 0.1.0）
+### 7.3 验证挑战（`official.challenge` 0.2.0）
 
-- 扩展：`request.guard` + `challenge.verify`；权限：`http.request`、`secrets.read`、`request.read`；`allowed_hosts` 为 Cloudflare Turnstile 与 Google reCAPTCHA 校验端点。
+- 扩展：`request.guard`、`challenge.verify`、`rule.evaluate`；权限：`http.request`、`secrets.read`、`request.read`；`allowed_hosts` 为 Cloudflare Turnstile 与 Google reCAPTCHA 校验端点。
 - 支持 `provider`（`turnstile` / `recaptcha`）、`site_key`、`secret_key`（secret）、页面标题/说明、`clearance_minutes`（1–1440）。
-- 触发条件：`link_codes`、`ua_contains`、`exclude_ua_contains`、`referer_contains`、`country_codes`；命中后返回挑战页，用户完成验证后由 `POST /__shorturl/challenge/verify` 校验并签发带配置修订号的宿主 Cookie。
-- 对 `deny` 与条件不命中直接放行；验证服务不可用时返回 `error` 导致跳转 503（安全失败）。
+- 全局守卫模式的触发条件：`link_codes`、`ua_contains`、`exclude_ua_contains`、`referer_contains`、`country_codes`；命中后返回挑战页，用户完成验证后由 `POST /__shorturl/challenge/verify` 校验并签发带配置修订号的宿主 Cookie。
+- 规则模式通过 `rule_fields` 单独配置 `ua_contains`、`exclude_ua_contains`、`referer_contains`、`country_codes`，不继承全局守卫的触发条件；`provider`、密钥、页面文案与有效期仍使用插件配置。条件命中且未持有清除 Cookie 时返回 `page`，已清除或条件不命中返回 `allow`（命中状态分别通过 `matched` 标识），配置异常返回 `error`。
+- 条件不命中直接放行；验证服务不可用时返回 `error` 导致跳转 503（安全失败）。同一短链配置挑战规则后不再执行本插件的全局守卫。
 
 ### 7.4 中间页（`official.interstitial` 0.1.0）
 
@@ -540,7 +550,7 @@ Manifest 与插件包：
 | `PUT /api/settings` | 管理员 | 校验并更新设置，立即刷新缓存、探测、清理周期和访问/会话策略 |
 | `GET /api/cache` | 管理员 | 缓存状态和明细（含 TTL、最大条目数、淘汰数及插件解析键） |
 | `DELETE /api/cache` | 管理员 | 清除全部缓存、插件运行时和探测状态 |
-| `GET /api/plugins/available` | 已登录 | 已启用且当前用户可用的插件目标 Schema |
+| `GET /api/plugins/available` | 已登录 | 已启用且当前用户可用的插件目标与规则 Schema |
 | `GET /api/plugins/pages` | 管理员 | 已启用插件声明的管理页面列表（含 `frame_url`、菜单标题与说明） |
 | `GET /api/plugins` | 管理员 | 已安装插件、配置状态、密钥配置状态和权限 |
 | `POST /api/plugins/install` | 管理员 | 上传插件 ZIP（multipart 字段 `package`） |
@@ -551,7 +561,7 @@ Manifest 与插件包：
 | `POST /api/plugins/{id}/test` | 管理员 | 运行 `test_connection`，可带 `target_config` |
 | `POST /api/plugins/{id}/browse` | 已登录（非管理员需 `member_usable`） | 调用 `resource.browse` 插件的 `browse_list` 浏览实例与目录 |
 | `POST /api/plugins/{id}/cache/clear` | 管理员 | 清除该插件运行时和解析缓存 |
-| `DELETE /api/plugins/{id}` | 管理员 | 仅允许删除已禁用且无短链引用的插件 |
+| `DELETE /api/plugins/{id}` | 管理员 | 仅允许删除已禁用且无短链目标或规则引用的插件 |
 | `GET /admin/*` | 公开静态资源 | 管理后台 SPA |
 | `GET /{code}` | 公开 | 按请求域名解析域名短链并回退通用短链；执行规则、守卫后 302 跳转 |
 
@@ -639,7 +649,7 @@ Manifest 与插件包：
 - `direction="rtl"`、宽度 `760px`、关闭前不点击遮罩关闭。
 - `el-form` + `:rules` 校验路由模式、探测间隔、单链缓存 TTL、目标 URL/插件选择及动态目标字段。
 - 单目标 / 负载均衡 / 主备探测使用 `el-radio-group` + `el-radio-button`。
-- 每条目标通过 `el-select` 选择“静态 URL”或“插件目标”；插件目标从 `/api/plugins/available` 加载已启用插件，并按 `target_fields` 自动生成 Element Plus 控件。
+- 每条目标通过 `el-select` 选择“静态 URL”或“插件目标”；插件目标从 `/api/plugins/available` 中按 `target.resolve` 过滤已启用插件，并按 `target_fields` 自动生成 Element Plus 控件。
 - 支持绑定域名（`domain`，留空表示任意域名）；启用 `domain.registry` 插件时服务端限制为已注册域名。
 - `resource.browse` 插件目标显示“浏览选择”按钮，打开 `PluginExplorerDialog`；负载均衡或主备模式下选择多个文件会自动追加为多个插件目标，最多 20 个。
 - 多目标通过 `el-row` / `el-col` 可视化编辑 URL、插件、权重，支持上移、下移、添加和删除。
@@ -651,8 +661,9 @@ Manifest 与插件包：
 [`RuleEditor.vue`](../web/src/components/RuleEditor.vue) 不使用 JSON 文本域：
 
 - 每条规则是独立 `el-card`。
-- 可用 `el-dropdown` 添加 GeoIP、UA、Referer 规则。
-- 规则类型、匹配动作、优先级、国家地区、匹配内容全部使用 Element Plus 表单控件。
+- 可用 `el-dropdown` 添加 GeoIP、UA、Referer 与支持 `rule.evaluate` 的插件规则。
+- 规则类型、匹配动作、优先级、国家地区、匹配内容、规则插件与动态 `rule_fields` 全部使用 Element Plus 表单控件；插件规则字段由 `pluginFields.ts` 生成校验与提交 payload。
+- 规则字段通过 `prop` 路径挂载到外层短链 `el-form`，由 `FormInstance.validate()` 统一校验；不得回退为 JSON 文本域。
 - 支持调整顺序和删除，请求时再序列化为 `rules`。
 
 ### 9.6 插件管理页
@@ -664,7 +675,7 @@ Manifest 与插件包：
 - 安装与升级使用 `el-dialog` + `el-upload` 上传 ZIP。
 - 配置使用右侧 `el-drawer`，根据 `config_fields` 由 `PluginFieldControl` 生成 `el-form`；支持 `list` 字段卡片列表（增删、上移、下移、唯一键校验）和嵌套密钥路径的“已配置/未配置”状态，留空保持原值，已配置的非必需密钥可勾选清除。
 - 测试结果使用 `el-dialog`，展示 `test_connection` 返回的步骤表格；当前页面默认测试 ping/登录，测试 API 支持携带 `target_config` 以测试目标路径。
-- 删除、清缓存使用 `ElMessageBox.confirm`；已启用插件不能直接删除，服务端同时校验短链引用。
+- 删除、清缓存使用 `ElMessageBox.confirm`；已启用插件不能直接删除，服务端同时校验短链目标与规则引用。
 - 所有错误提示使用 `ElMessage`，不使用手写 JSON 配置或 JSON 表格单元格。
 
 ### 9.7 构建与分包
@@ -729,7 +740,7 @@ go test ./...
 go test -race ./...
 ```
 
-当前主仓库已覆盖 GeoIP 合并与查询（含区县、ASN、网络组织、ISP）、IP 归属接口鉴权与校验、访问记录地域筛选、域名规范化与多域名回退缓存、插件 Manifest/列表字段/包校验、密钥加密（含嵌套路径）、URL 校验、出站安全、页面/守卫/挑战/浏览/建链宿主能力、插件生命周期、缓存 TTL/前缀删除、负载均衡/插件探测、规则匹配以及 Passkey 注册/登录/挑战重放/Origin 校验/用户级联删除的单元测试；官方插件仓库包含各插件逻辑单测。涉及插件运行时、HTTP、探测或缓存的改动还应结合官方插件 ZIP 做端到端验证。
+当前主仓库已覆盖 GeoIP 合并与查询（含区县、ASN、网络组织、ISP）、IP 归属接口鉴权与校验、访问记录地域筛选、域名规范化与多域名回退缓存、插件 Manifest/列表字段/规则字段/包校验、密钥加密（含嵌套路径）、URL 校验、出站安全、页面/守卫/规则求值/挑战/浏览/建链宿主能力、插件生命周期、缓存 TTL/前缀删除、负载均衡/插件探测、规则匹配以及 Passkey 注册/登录/挑战重放/Origin 校验/用户级联删除的单元测试；官方插件仓库包含各插件逻辑单测（含验证挑战插件规则模式）。涉及插件运行时、HTTP、探测或缓存的改动还应结合官方插件 ZIP 做端到端验证。
 
 ### 10.3 浏览器验证清单
 
@@ -824,7 +835,7 @@ DATA_DIR=$(mktemp -d) go run ./cmd/server
 - 访问记录支持关闭和按百分比采样；关闭后跳转仍正常执行。客户端 IP 来源可通过 `client_ip_source` 调整，可信代理头只应在可信反向代理之后启用。
 - 插件解析失败目前不写负缓存，也没有实例级熔断或半开探测；`failover` 全部目标不健康时按设计回退到第一个目标，该目标解析失败仍返回 503。
 - 规则的 `target_url` 覆盖仅支持静态 URL，暂不支持引用多目标中的某个插件目标 ID。
-- 当前 ABI 支持 `target.resolve`、`page.render`、`request.guard`、`challenge.verify`、`resource.browse`、`http.handle`、`domain.registry`（以及所有插件可实现的 `test_connection`）；`link.validate`、`rule.evaluate`、`route.select`、`probe.check`、`access.observe` 等扩展点尚未实现。
+- 当前 ABI 支持 `target.resolve`、`rule.evaluate`、`page.render`、`request.guard`、`challenge.verify`、`resource.browse`、`http.handle`、`domain.registry`（以及所有插件可实现的 `test_connection`）；`link.validate`、`route.select`、`probe.check`、`access.observe` 等扩展点尚未实现。
 - 当前 `kv.readwrite` 使用 Extism 运行时变量，不提供跨重启持久化 KV。
 - 尚未实现插件签名校验、插件市场、自动更新、Go SDK、第三方插件开发者工具或 SQLite Outbox/Webhook。
 - OpenList 插件当前不支持 `/@s` 分享路径、受保护路径密码或 `forward_client_ip`；不含人工 OTP 的交互式 2FA 流程。多域名短链的域名配置变更不会自动清理已存在短链；插件页面通过 iframe 渲染，跨域脚本依赖浏览器隔离与本机 HTML 白名单校验。

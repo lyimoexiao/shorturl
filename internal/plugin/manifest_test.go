@@ -31,6 +31,9 @@ func validTestManifest() Manifest {
 		TargetFields: []Field{
 			{Key: "path", Label: "Path", Type: "string", Required: true, Pattern: `^/.*`},
 		},
+		RuleFields: []Field{
+			{Key: "country_codes", Label: "Countries", Type: "string"},
+		},
 		Limits: Limits{TimeoutMS: 2000, MemoryMB: 64},
 	}
 }
@@ -95,6 +98,18 @@ func TestNormalizeManifestLimitsFieldGroups(t *testing.T) {
 	}
 	if err := NormalizeManifest(&manifest); err == nil {
 		t.Fatal("expected oversized field group to be rejected")
+	}
+
+	manifest = validTestManifest()
+	for index := 0; index <= maxManifestFields; index++ {
+		manifest.RuleFields = append(manifest.RuleFields, Field{
+			Key:   "rule_" + string(rune('a'+index%26)) + string(rune('a'+index/26)),
+			Label: "Rule",
+			Type:  "string",
+		})
+	}
+	if err := NormalizeManifest(&manifest); err == nil {
+		t.Fatal("expected oversized rule field group to be rejected")
 	}
 }
 
@@ -226,6 +241,49 @@ func TestNormalizeManifestEnforcesExtensionContracts(t *testing.T) {
 	badHost.AllowedHosts = []string{"https://example.com/path"}
 	if err := NormalizeManifest(&badHost); err == nil {
 		t.Fatal("expected allowed_hosts with path to be rejected")
+	}
+}
+
+func TestNormalizeManifestSupportsRuleEvaluation(t *testing.T) {
+	manifest := Manifest{
+		ManifestVersion: ManifestVersion,
+		ID:              "test.rule",
+		Name:            "Rule Plugin",
+		Version:         "1.0.0",
+		APIVersion:      APIVersion,
+		Runtime:         "wasm",
+		Entrypoint:      "plugin.wasm",
+		Extensions:      []string{"rule.evaluate"},
+		Permissions:     []string{"request.read"},
+		ConfigFields:    []Field{},
+		TargetFields:    []Field{},
+		RuleFields:      []Field{{Key: "country_codes", Label: "Countries", Type: "string"}},
+		Limits:          Limits{TimeoutMS: 2000, MemoryMB: 64},
+	}
+	if err := NormalizeManifest(&manifest); err != nil {
+		t.Fatalf("expected rule.evaluate manifest to be valid, got %v", err)
+	}
+	if len(manifest.RuleFields) != 1 || !manifest.HasExtension("rule.evaluate") {
+		t.Fatalf("unexpected rule plugin manifest: %+v", manifest)
+	}
+
+	withoutRead := manifest
+	withoutRead.Permissions = []string{}
+	if err := NormalizeManifest(&withoutRead); err == nil || !strings.Contains(err.Error(), "rule.evaluate") {
+		t.Fatalf("expected rule.evaluate to require request.read, got %v", err)
+	}
+
+	secretRuleField := manifest
+	secretRuleField.Permissions = []string{"request.read", "secrets.read"}
+	secretRuleField.RuleFields = []Field{{Key: "token", Label: "Token", Type: "string", Secret: true}}
+	if err := NormalizeManifest(&secretRuleField); err == nil || !strings.Contains(err.Error(), "cannot be a secret") {
+		t.Fatalf("expected secret rule field to be rejected, got %v", err)
+	}
+
+	ruleOnlyChallenge := manifest
+	ruleOnlyChallenge.Extensions = []string{"challenge.verify", "rule.evaluate"}
+	if err := NormalizeManifest(&ruleOnlyChallenge); err != nil {
+		t.Fatalf("expected challenge.verify to work with rule.evaluate, got %v", err)
 	}
 }
 

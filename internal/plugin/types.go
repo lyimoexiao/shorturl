@@ -38,6 +38,7 @@ type PluginView struct {
 	AllowPrivateNetworkField string          `json:"allow_private_network_field,omitempty"`
 	ConfigFields             []Field         `json:"config_fields"`
 	TargetFields             []Field         `json:"target_fields"`
+	RuleFields               []Field         `json:"rule_fields"`
 	SecretFields             []string        `json:"secret_fields"`
 	SecretConfigured         map[string]bool `json:"secret_configured"`
 	Limits                   Limits          `json:"limits"`
@@ -59,6 +60,7 @@ type AvailablePluginView struct {
 	Description  string   `json:"description,omitempty"`
 	Extensions   []string `json:"extensions"`
 	TargetFields []Field  `json:"target_fields"`
+	RuleFields   []Field  `json:"rule_fields"`
 }
 
 type TestStep struct {
@@ -88,6 +90,14 @@ type PageRenderResult struct {
 
 type GuardResult struct {
 	Action   string `json:"action"`
+	HTML     string `json:"html,omitempty"`
+	PluginID string `json:"plugin_id,omitempty"`
+	Message  string `json:"message,omitempty"`
+}
+
+type RuleResult struct {
+	Action   string `json:"action"`
+	Matched  bool   `json:"matched,omitempty"`
 	HTML     string `json:"html,omitempty"`
 	PluginID string `json:"plugin_id,omitempty"`
 	Message  string `json:"message,omitempty"`

@@ -123,6 +123,106 @@ func TestValidateTargetForUserRejectsDisabledPlugin(t *testing.T) {
 	}
 }
 
+func ruleTestManifest() Manifest {
+	return Manifest{
+		ManifestVersion: ManifestVersion,
+		ID:              "test.rule",
+		Name:            "Rule Plugin",
+		Version:         "1.0.0",
+		APIVersion:      APIVersion,
+		Runtime:         "wasm",
+		Entrypoint:      "plugin.wasm",
+		Extensions:      []string{"rule.evaluate"},
+		Permissions:     []string{"request.read"},
+		ConfigFields:    []Field{},
+		TargetFields:    []Field{},
+		RuleFields: []Field{
+			{Key: "ua_contains", Label: "UA", Type: "string", Default: ""},
+			{Key: "country_codes", Label: "Countries", Type: "string"},
+		},
+		Limits: Limits{TimeoutMS: 2000, MemoryMB: 64},
+	}
+}
+
+func TestRulePluginAvailabilityAndValidation(t *testing.T) {
+	service, database, _ := newTestPluginService(t)
+	packageData := buildTestPackage(t, ruleTestManifest(), []byte("\x00asm\x01\x00\x00\x00"))
+	if _, err := service.Install(strings.NewReader(string(packageData))); err != nil {
+		t.Fatalf("install rule plugin: %v", err)
+	}
+	if _, err := service.ValidateRuleForUser("test.rule", map[string]any{}, true); err == nil {
+		t.Fatal("expected disabled rule plugin to be rejected")
+	}
+	if _, err := service.EvaluateRule(context.Background(), "test.rule", nil, nil, nil); err == nil {
+		t.Fatal("expected disabled rule plugin evaluation to fail")
+	}
+
+	if err := database.DB.Model(&model.Plugin{}).Where("id = ?", "test.rule").Updates(map[string]any{
+		"enabled":       true,
+		"member_usable": false,
+		"status":        "ready",
+	}).Error; err != nil {
+		t.Fatalf("enable rule plugin: %v", err)
+	}
+	normalized, err := service.ValidateRuleForUser("test.rule", map[string]any{"country_codes": "CN,HK"}, true)
+	if err != nil {
+		t.Fatalf("validate rule config: %v", err)
+	}
+	if normalized["ua_contains"] != "" || normalized["country_codes"] != "CN,HK" {
+		t.Fatalf("unexpected normalized rule config: %#v", normalized)
+	}
+	if _, err := service.ValidateRuleForUser("test.rule", map[string]any{"unknown": "value"}, true); err == nil {
+		t.Fatal("expected unknown rule config field to be rejected")
+	}
+	if _, err := service.ValidateRuleForUser("test.rule", map[string]any{}, false); err == nil {
+		t.Fatal("expected rule plugin to be unavailable to members by default")
+	}
+
+	if err := database.DB.Model(&model.Plugin{}).Where("id = ?", "test.rule").Update("member_usable", true).Error; err != nil {
+		t.Fatalf("mark rule plugin member usable: %v", err)
+	}
+	if _, err := service.ValidateRuleForUser("test.rule", map[string]any{}, false); err != nil {
+		t.Fatalf("expected member to use rule plugin: %v", err)
+	}
+	available, err := service.AvailableFor(false)
+	if err != nil {
+		t.Fatalf("load available plugins: %v", err)
+	}
+	if len(available) != 1 || available[0].ID != "test.rule" || len(available[0].RuleFields) != 2 || len(available[0].TargetFields) != 0 {
+		t.Fatalf("unexpected available rule plugin: %+v", available)
+	}
+	if len(available[0].Extensions) != 1 || available[0].Extensions[0] != "rule.evaluate" {
+		t.Fatalf("unexpected extensions: %#v", available[0].Extensions)
+	}
+}
+
+func TestPluginDeleteChecksRuleReferences(t *testing.T) {
+	service, database, _ := newTestPluginService(t)
+	packageData := buildTestPackage(t, ruleTestManifest(), []byte("\x00asm\x01\x00\x00\x00"))
+	if _, err := service.Install(strings.NewReader(string(packageData))); err != nil {
+		t.Fatalf("install rule plugin: %v", err)
+	}
+	link := model.Link{
+		Code:           "rule-ref",
+		DestinationURL: "https://example.com/",
+		OwnerID:        0,
+		Active:         true,
+		RulesJSON:      `[{"type":"plugin","plugin_id":"test.rule","priority":10}]`,
+	}
+	if err := database.DB.Create(&link).Error; err != nil {
+		t.Fatalf("create link: %v", err)
+	}
+	if err := service.Delete("test.rule"); err == nil || !strings.Contains(err.Error(), "links or rules") {
+		t.Fatalf("expected referenced rule plugin to be protected from deletion, got %v", err)
+	}
+	if err := database.DB.Model(&link).Update("rules_json", "[]").Error; err != nil {
+		t.Fatalf("clear link rules: %v", err)
+	}
+	if err := service.Delete("test.rule"); err != nil {
+		t.Fatalf("delete unreferenced rule plugin: %v", err)
+	}
+}
+
 func TestUpdateConfigSupportsListFieldsAndNestedSecrets(t *testing.T) {
 	service, database, _ := newTestPluginService(t)
 	packageData := buildTestPackage(t, listTestManifest(), []byte("\x00asm\x01\x00\x00\x00"))

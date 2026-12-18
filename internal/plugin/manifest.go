@@ -97,6 +97,7 @@ type Manifest struct {
 	SecretFields             []string    `json:"secret_fields,omitempty"`
 	ConfigFields             []Field     `json:"config_fields"`
 	TargetFields             []Field     `json:"target_fields"`
+	RuleFields               []Field     `json:"rule_fields"`
 	AdminPages               []AdminPage `json:"admin_pages,omitempty"`
 	Limits                   Limits      `json:"limits"`
 }
@@ -187,12 +188,16 @@ func NormalizeManifest(manifest *Manifest) error {
 	if manifest.TargetFields == nil {
 		manifest.TargetFields = []Field{}
 	}
-	if len(manifest.ConfigFields) > maxManifestFields || len(manifest.TargetFields) > maxManifestFields {
+	if manifest.RuleFields == nil {
+		manifest.RuleFields = []Field{}
+	}
+	if len(manifest.ConfigFields) > maxManifestFields || len(manifest.TargetFields) > maxManifestFields || len(manifest.RuleFields) > maxManifestFields {
 		return fmt.Errorf("manifest may declare at most %d fields per field group", maxManifestFields)
 	}
 
 	supportedExtensions := map[string]bool{
 		"target.resolve":   true,
+		"rule.evaluate":    true,
 		"page.render":      true,
 		"request.guard":    true,
 		"challenge.verify": true,
@@ -210,8 +215,8 @@ func NormalizeManifest(manifest *Manifest) error {
 	if len(extensionSet) == 0 {
 		return fmt.Errorf("plugin must implement at least one supported extension")
 	}
-	if extensionSet["challenge.verify"] && !extensionSet["request.guard"] {
-		return fmt.Errorf("challenge.verify requires request.guard")
+	if extensionSet["challenge.verify"] && !extensionSet["request.guard"] && !extensionSet["rule.evaluate"] {
+		return fmt.Errorf("challenge.verify requires request.guard or rule.evaluate")
 	}
 	for _, permission := range manifest.Permissions {
 		switch permission {
@@ -223,6 +228,9 @@ func NormalizeManifest(manifest *Manifest) error {
 	if extensionSet["request.guard"] && !hasString(manifest.Permissions, "request.read") {
 		return fmt.Errorf("request.guard requires the request.read permission")
 	}
+	if extensionSet["rule.evaluate"] && !hasString(manifest.Permissions, "request.read") {
+		return fmt.Errorf("rule.evaluate requires the request.read permission")
+	}
 
 	configFieldMap, err := validateFieldDefinitions(manifest.ConfigFields, true, true)
 	if err != nil {
@@ -231,6 +239,9 @@ func NormalizeManifest(manifest *Manifest) error {
 	targetFieldMap, err := validateFieldDefinitions(manifest.TargetFields, false, true)
 	if err != nil {
 		return fmt.Errorf("target_fields: %w", err)
+	}
+	if _, err := validateFieldDefinitions(manifest.RuleFields, false, true); err != nil {
+		return fmt.Errorf("rule_fields: %w", err)
 	}
 	if extensionSet["domain.registry"] {
 		domainsField, ok := configFieldMap["domains"]
@@ -485,6 +496,15 @@ func (m Manifest) ConfigField(key string) (Field, bool) {
 
 func (m Manifest) TargetField(key string) (Field, bool) {
 	for _, field := range m.TargetFields {
+		if field.Key == key {
+			return field, true
+		}
+	}
+	return Field{}, false
+}
+
+func (m Manifest) RuleField(key string) (Field, bool) {
+	for _, field := range m.RuleFields {
 		if field.Key == key {
 			return field, true
 		}

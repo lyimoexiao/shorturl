@@ -56,11 +56,12 @@
 - 根路径 `/` 由 `page.render` 插件的 `home` 页面接管；未命中时返回 404，不得跳转 `/admin/`。403、404、503 页面同样可由插件渲染；未命中插件时回退原有纯文本响应。
 - 插件页面能力：声明 `http.handle` 的插件可通过 `admin_pages` 注册管理页面，后台左侧动态渲染菜单，点击后路由 `/admin/plugin-pages/:pluginId/:pageKey` 在主内容区用 iframe 嵌入插件页面。iframe 必须跟随宿主亮暗主题；宿主已显示页面主标题时 iframe 内不得重复大标题。
 - 插件 `list` 字段与嵌套密钥必须由 Element Plus 列表编辑器可视化增删、排序与配置，禁止用 JSON 文本框；`PluginExplorerDialog` 通过 `resource.browse` 浏览实例目录并支持多选文件追加为多目标。
-- 插件配置与目标配置完全由 Manifest Schema 驱动 Element Plus 控件，禁止手写 JSON。
+- 插件配置、目标配置与规则配置完全由 Manifest Schema（`config_fields` / `target_fields` / `rule_fields`）驱动 Element Plus 控件，禁止手写 JSON。
 - 插件管理页 `/admin/plugins` 仅管理员可见；安装/升级使用 `el-dialog` + `el-upload`，配置使用右侧 `el-drawer`，测试结果使用 `el-dialog`，删除/清缓存使用 `ElMessageBox.confirm`。
 - 插件密钥必须加密保存且管理接口不回显，只返回是否已配置；留空保持原值，已配置的必填密钥不强制重新输入，已配置的非必填密钥可勾选清除。
-- 短链规则先于插件解析执行；插件解析结果必须再次验证为合法的 `http`/`https` 地址，访问记录只保存脱敏后的目标 URL，解析失败对访问者返回通用 503。
-- 插件配置、升级、启停、清缓存、删除必须同步关闭插件运行时、清理插件解析缓存并重置 balancer 探测状态；删除仅允许已禁用且未被短链引用的插件；全局清缓存也要清理插件运行时和解析缓存。
+- 短链规则支持 `geo`、`ua`、`ref` 与 `plugin`；插件规则按优先级执行，可返回 `allow`、`deny`、`page`、`error`，命中时可用 `matched` 配合规则的静态 `target_url` 覆盖目标。插件规则先于目标解析执行，同一短链配置了某插件的规则后不再重复执行该插件的全局 `request.guard`；插件禁用、配置不完整或规则求值失败必须安全失败并返回 503。
+- 插件配置、升级、启停、清缓存、删除必须同步关闭插件运行时、清理插件解析缓存并重置 balancer 探测状态；删除仅允许已禁用且未被短链目标或短链规则引用的插件；全局清缓存也要清理插件运行时和解析缓存。
+- 插件解析结果必须再次验证为合法的 `http`/`https` 地址，访问记录只保存脱敏后的目标 URL，解析失败对访问者返回通用 503。
 - OpenList 对接逻辑只能位于独立插件仓库，核心代码不得写 OpenList 特判；插件出站 HTTP 必须经过宿主域名白名单、SSRF 防护、无重定向和响应大小/超时限制。
 
 完整约束见 [项目规范](docs/code-standards.md)。
@@ -79,7 +80,7 @@
 | `internal/balancer` | 加权轮询、主备选择、健康探测 |
 | `internal/cache` | 进程内 TTL 缓存与状态统计 |
 | `internal/settings` | 运行时设置 key、默认值、范围/枚举校验与解析 |
-| `internal/plugin` | 插件 Manifest/包校验、密钥加密、宿主 HTTP、页面/校验/挑战/浏览/建链能力、Extism 运行时、解析缓存与生命周期 |
+| `internal/plugin` | 插件 Manifest/包校验、密钥加密、宿主 HTTP、页面/校验/挑战/规则求值/浏览/建链能力、Extism 运行时、解析缓存与生命周期 |
 | `internal/geo` | 合并库与传统 MaxMind GeoLite2 查询（国家地区、省、市、区县、ASN、网络组织、运营商 ISP） |
 | `web/src/components` | Element Plus 页面与功能组件 |
 | `web/src/stores` | Pinia 状态层（会话、后台数据、主题） |
@@ -162,6 +163,7 @@ done
 - Passkey：挑战一次性且 5 分钟过期、RP ID/Origin/HTTPS/IP 校验正确、UV 与可发现凭据生效、登录失败不泄露账号状态、凭据公钥不回显、删除用户级联清理凭据与挑战、登录与审计流程是否正常？
 - 系统设置是否覆盖全部运行时配置、保存后立即生效并刷新 store；单链缓存 TTL 是否在新建/编辑和快速启停中保持正确？
 - 插件配置和目标表单是否由 Schema 驱动、密钥是否不回显且留空保持原值、管理员权限与成员可用是否在服务端校验？
+- 插件规则是否由 `rule_fields` 驱动可视化表单并挂载到外层 `el-form` 校验；同一短链的插件规则是否跳过对应插件的全局 `request.guard`，插件停用或求值失败是否安全返回 503？
 - 插件解析失败是否返回通用 503、解析 URL 是否复验、访问日志是否脱敏，插件变更是否清理运行时/解析缓存并重置 balancer？
 - 是否检查了亮色、暗色、登录页、表格、弹窗和抽屉？
 - `pnpm run lint`、`pnpm run build`、`go vet ./...`、`go test ./...`、`go test -race ./...` 是否按影响范围通过？

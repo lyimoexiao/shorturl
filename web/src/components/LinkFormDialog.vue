@@ -105,6 +105,8 @@ const rules: FormRules = {
 }
 const visibleTargets = computed(() => form.routing_mode === 'single' ? form.targets.slice(0, 1) : form.targets)
 const probeSettingsVisible = computed(() => form.routing_mode === 'failover' || (form.routing_mode === 'round_robin' && form.probe_enabled))
+const targetPlugins = computed(() => availablePlugins.value.filter(plugin => plugin.extensions?.includes('target.resolve')))
+const rulePlugins = computed(() => availablePlugins.value.filter(plugin => plugin.extensions?.includes('rule.evaluate')))
 
 function emptyTarget(): EditableTarget {
   return { type: 'url', url: '', plugin_id: '', config: {}, weight: 1 }
@@ -120,6 +122,13 @@ function normalizeTargets(link?: Link): EditableTarget[] {
     plugin_id: target.plugin_id || '',
     config: { ...(target.config || {}) } as Record<string, PluginFormValue>,
     weight: target.weight && target.weight > 0 ? target.weight : 1
+  }))
+}
+
+function normalizeRules(link?: Link): Rule[] {
+  return (link?.rules || []).map(rule => ({
+    ...rule,
+    config: rule.config ? { ...rule.config } : (rule.type === 'plugin' ? {} : undefined)
   }))
 }
 
@@ -146,6 +155,15 @@ function hydrateTargetConfigs() {
   }
 }
 
+function hydrateRuleConfigs() {
+  for (const rule of form.rules) {
+    if (rule.type !== 'plugin') continue
+    const plugin = rulePlugin(rule)
+    if (!plugin) continue
+    rule.config = buildPluginFieldModel(plugin.rule_fields || [], (rule.config || {}) as Record<string, unknown>)
+  }
+}
+
 watch(() => [props.modelValue, props.link], () => {
   if (!props.modelValue) return
   Object.assign(form, {
@@ -159,9 +177,12 @@ watch(() => [props.modelValue, props.link], () => {
     cache_ttl_seconds: props.link?.cache_ttl_seconds ?? 0,
     expires_at: props.link?.expires_at ? props.link.expires_at.slice(0, 16) : '',
     active: props.link?.active ?? true,
-    rules: (props.link?.rules || []).map(rule => ({ ...rule }))
+    rules: normalizeRules(props.link)
   })
-  void loadAvailablePlugins().then(hydrateTargetConfigs)
+  void loadAvailablePlugins().then(() => {
+    hydrateTargetConfigs()
+    hydrateRuleConfigs()
+  })
 }, { immediate: true })
 
 function close() {
@@ -177,7 +198,11 @@ function targetLabel(index: number) {
 }
 
 function targetPlugin(target: EditableTarget) {
-  return availablePlugins.value.find(plugin => plugin.id === target.plugin_id)
+  return targetPlugins.value.find(plugin => plugin.id === target.plugin_id)
+}
+
+function rulePlugin(rule: Rule) {
+  return rulePlugins.value.find(plugin => plugin.id === rule.plugin_id)
 }
 
 function targetFields(target: EditableTarget) {
@@ -315,15 +340,30 @@ async function save() {
     ElMessage.warning('重定向目标不能重复')
     return
   }
+  const payloadRules: Rule[] = []
   for (const [index, rule] of form.rules.entries()) {
-    if (rule.type === 'geo' && !rule.country_code) {
-      ElMessage.warning(`请为规则 ${index + 1} 选择国家地区`)
-      return
+    if (rule.type === 'plugin') {
+      const plugin = rulePlugin(rule)
+      if (!plugin) {
+        ElMessage.warning(`规则 ${index + 1} 的插件当前不可用，请重新选择`)
+        return
+      }
+      payloadRules.push({
+        type: 'plugin',
+        plugin_id: plugin.id,
+        config: buildPluginFieldPayload(plugin.rule_fields || [], (rule.config || {}) as Record<string, PluginFormValue>),
+        target_url: rule.target_url?.trim() || '',
+        priority: Number(rule.priority) || 0
+      })
+      continue
     }
-    if (rule.type !== 'geo' && !rule.pattern) {
-      ElMessage.warning(`请为规则 ${index + 1} 填写匹配内容`)
-      return
-    }
+    payloadRules.push({
+      ...rule,
+      plugin_id: undefined,
+      config: undefined,
+      target_url: rule.target_url?.trim() || '',
+      priority: Number(rule.priority) || 0
+    })
   }
   let probeStatusCodes: number[] = []
   const probeEnabled = form.routing_mode === 'failover' || (form.routing_mode === 'round_robin' && form.probe_enabled)
@@ -348,7 +388,7 @@ async function save() {
     cache_ttl_seconds: Number(form.cache_ttl_seconds) || 0,
     expires_at: form.expires_at ? new Date(form.expires_at).toISOString() : null,
     active: form.active,
-    rules: form.rules
+    rules: payloadRules
   }
   saving.value = true
   try {
@@ -419,7 +459,7 @@ async function save() {
           <el-col v-else :span="form.routing_mode === 'round_robin' ? 12 : 16">
             <el-form-item label="插件" :prop="'targets.' + index + '.plugin_id'" :rules="pluginIdRules">
               <el-select v-model="target.plugin_id" filterable :loading="pluginsLoading" placeholder="选择已启用的插件" no-data-text="暂无可用插件" style="width: 100%" @change="handleTargetPluginChange(target)">
-                <el-option v-for="plugin in availablePlugins" :key="plugin.id" :label="`${plugin.name} (${plugin.id})`" :value="plugin.id" />
+                <el-option v-for="plugin in targetPlugins" :key="plugin.id" :label="`${plugin.name} (${plugin.id})`" :value="plugin.id" />
                 <el-option v-if="target.plugin_id && !targetPlugin(target)" :label="`${target.plugin_id}（当前不可用）`" :value="target.plugin_id" />
               </el-select>
             </el-form-item>
@@ -491,7 +531,12 @@ async function save() {
           <el-text type="info" size="small">0 表示跟随系统默认缓存 TTL；最长 86400 秒（24 小时）</el-text>
         </div>
       </el-form-item>
-      <RuleEditor v-model="form.rules" />
+      <RuleEditor
+        v-model="form.rules"
+        :plugins="availablePlugins"
+        :plugins-loading="pluginsLoading"
+        :plugin-load-message="pluginLoadMessage"
+      />
       <el-checkbox v-model="form.active">启用短链</el-checkbox>
     </el-form>
     <template #footer>

@@ -48,6 +48,19 @@ type guardPayload struct {
 	Message   string `json:"message,omitempty"`
 }
 
+type ruleInput struct {
+	RuleConfig map[string]any `json:"rule_config"`
+	Context    map[string]any `json:"context"`
+}
+
+type rulePayload struct {
+	Action    string `json:"action"`
+	Matched   bool   `json:"matched,omitempty"`
+	HTML      string `json:"html,omitempty"`
+	ErrorCode string `json:"error_code,omitempty"`
+	Message   string `json:"message,omitempty"`
+}
+
 type challengeVerifyInput struct {
 	Token   string         `json:"token"`
 	Context map[string]any `json:"context,omitempty"`
@@ -192,8 +205,15 @@ func (s *Service) RenderPage(ctx context.Context, page string, context map[strin
 	return PageRenderResult{}, nil
 }
 
-func (s *Service) EvaluateGuards(ctx context.Context, context map[string]any, cleared func(pluginID string, revision uint) bool) (GuardResult, error) {
+func (s *Service) EvaluateGuards(ctx context.Context, context map[string]any, cleared func(pluginID string, revision uint) bool, skip ...map[string]bool) (GuardResult, error) {
+	var skipped map[string]bool
+	if len(skip) > 0 {
+		skipped = skip[0]
+	}
 	for _, entry := range s.enabledPlugins("request.guard") {
+		if skipped[entry.record.ID] {
+			continue
+		}
 		secrets, err := s.loadSecrets(entry.record.ID)
 		if err != nil {
 			return GuardResult{}, newError(ErrorUnavailable, "could not load plugin secrets")
@@ -245,6 +265,74 @@ func (s *Service) EvaluateGuards(ctx context.Context, context map[string]any, cl
 		}
 	}
 	return GuardResult{Action: "allow"}, nil
+}
+
+func (s *Service) EvaluateRule(ctx context.Context, id string, ruleConfig map[string]any, context map[string]any, cleared func(pluginID string, revision uint) bool) (RuleResult, error) {
+	record, manifest, config, secrets, err := s.loadState(id)
+	if err != nil {
+		return RuleResult{}, err
+	}
+	if !record.Enabled {
+		return RuleResult{}, newError(ErrorDisabled, "plugin is disabled")
+	}
+	if !manifest.HasExtension("rule.evaluate") {
+		return RuleResult{}, newError(ErrorNotFound, "plugin does not support rule evaluation")
+	}
+	if err := validateCompleteConfig(manifest, config, secrets); err != nil {
+		return RuleResult{}, newError(ErrorNotConfigured, "plugin configuration is incomplete")
+	}
+	normalizedRule := ApplyDefaults(manifest.RuleFields, ruleConfig)
+	if err := ValidateConfigValues(manifest.RuleFields, normalizedRule, nil); err != nil {
+		return RuleResult{}, newError(ErrorInvalid, err.Error())
+	}
+	runtime, err := s.runtimeFor(ctx, record, manifest, config, secrets)
+	if err != nil {
+		return RuleResult{}, newError(ErrorUnavailable, sanitizeMessage(redactSecrets(err.Error(), secrets)))
+	}
+	ruleContext := filterRequestContext(manifest, context)
+	ruleContext["plugin_id"] = record.ID
+	ruleContext["clearance"] = cleared != nil && cleared(record.ID, record.ConfigRevision)
+	ruleContext["challenge_endpoint"] = "/__shorturl/challenge/verify"
+	ruleContext["plugin_base_path"] = "/__shorturl/plugins/" + record.ID
+	var payload rulePayload
+	if err := runtime.call(ctx, "rule_evaluate", ruleInput{RuleConfig: normalizedRule, Context: ruleContext}, &payload); err != nil {
+		return RuleResult{}, newError(ErrorUnavailable, sanitizeMessage(redactSecrets(err.Error(), secrets)))
+	}
+	action := strings.ToLower(strings.TrimSpace(payload.Action))
+	if action == "" {
+		action = "allow"
+	}
+	switch action {
+	case "allow":
+		return RuleResult{Action: "allow", Matched: payload.Matched, PluginID: record.ID}, nil
+	case "page":
+		html := redactSecrets(payload.HTML, secrets)
+		if !validHTMLPayload(html) {
+			return RuleResult{}, newError(ErrorUnavailable, "plugin returned an invalid page")
+		}
+		return RuleResult{
+			Action:   "page",
+			Matched:  payload.Matched,
+			HTML:     html,
+			PluginID: record.ID,
+			Message:  sanitizeMessage(redactSecrets(payload.Message, secrets)),
+		}, nil
+	case "deny":
+		return RuleResult{
+			Action:   "deny",
+			Matched:  payload.Matched,
+			PluginID: record.ID,
+			Message:  sanitizeMessage(redactSecrets(payload.Message, secrets)),
+		}, nil
+	case "error":
+		message := payload.Message
+		if message == "" {
+			message = "plugin rule evaluation failed"
+		}
+		return RuleResult{}, newError(ErrorUnavailable, sanitizeMessage(redactSecrets(message, secrets)))
+	default:
+		return RuleResult{}, newError(ErrorUnavailable, "plugin returned an invalid rule action")
+	}
 }
 
 func (s *Service) VerifyChallenge(ctx context.Context, id, token string, context map[string]any) (ChallengeResult, error) {

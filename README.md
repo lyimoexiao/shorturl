@@ -5,13 +5,13 @@ ShortURL 是一个基于 Go 与 Vue 3 的短链管理系统：默认使用 SQLit
 ## 功能
 
 - 随机 / 自定义短码、绑定域名、单链过期时间、单链缓存 TTL 与列表快速启停
-- GeoIP 分流（GeoLite2-City、GeoCN 与 GeoLite2-ASN 合并库，中国大陆优先并支持区县）、UA / Referer 黑白名单
+- GeoIP 分流（GeoLite2-City、GeoCN 与 GeoLite2-ASN 合并库，中国大陆优先并支持区县）、UA / Referer 黑白名单与可视化插件规则
 - 多目标分发：`single`、`round_robin`、`failover`，支持加权轮询、存活探测与自定义正常状态码
 - 多用户与角色（`admin` / `member`）、API Key、会话查看与强制注销
 - 密码登录与 Passkey（WebAuthn）免密登录，登录后可在“Passkey”页面管理自己的凭据
 - 操作审计、访问记录（多维组合筛选）与统计，均使用服务端分页
 - 缓存在线查看与清理、日志保留时间配置、访问记录与操作审计手动清理
-- 受控 WASM 插件宿主：动态跳转目标、自定义页面、人机验证、中间页、公共短链、多域名短链与 iframe 管理页面
+- 受控 WASM 插件宿主：动态跳转目标、插件规则（`rule.evaluate`）、自定义页面、人机验证、中间页、公共短链、多域名短链与 iframe 管理页面
 - 系统设置运行时生效；亮色 / 暗色主题（默认跟随系统，可持久化切换）
 - 统一 Element Plus 中文界面与固定左侧 Sider 布局
 

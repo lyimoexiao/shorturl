@@ -525,6 +525,21 @@ body {
   font-size: 13px;
 }
 
+.rule-plugin-fields {
+  margin-top: 2px;
+}
+
+.rule-plugin-fields > .el-col > .el-text {
+  display: block;
+  margin-bottom: 12px;
+  line-height: 1.5;
+}
+
+.rule-plugin-notice {
+  display: block;
+  margin: -4px 0 12px;
+}
+
 .audit-detail-code {
   width: 100%;
   max-height: 320px;

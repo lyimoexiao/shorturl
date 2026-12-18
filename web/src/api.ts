@@ -11,10 +11,12 @@ export interface User {
 }
 
 export interface Rule {
-  type: 'geo' | 'ua' | 'ref'
+  type: 'geo' | 'ua' | 'ref' | 'plugin'
   mode?: 'allow' | 'deny'
   pattern?: string
   country_code?: string
+  plugin_id?: string
+  config?: Record<string, unknown>
   target_url?: string
   priority?: number
 }
@@ -274,6 +276,7 @@ export interface AvailablePlugin {
   description?: string
   extensions: string[]
   target_fields: PluginField[]
+  rule_fields: PluginField[]
 }
 
 export interface PluginTestStep {

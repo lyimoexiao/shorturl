@@ -106,12 +106,14 @@ type Setting struct {
 }
 
 type Rule struct {
-	Type        string `json:"type"`
-	Mode        string `json:"mode,omitempty"`
-	Pattern     string `json:"pattern,omitempty"`
-	TargetURL   string `json:"target_url,omitempty"`
-	CountryCode string `json:"country_code,omitempty"`
-	Priority    int    `json:"priority,omitempty"`
+	Type        string         `json:"type"`
+	Mode        string         `json:"mode,omitempty"`
+	Pattern     string         `json:"pattern,omitempty"`
+	TargetURL   string         `json:"target_url,omitempty"`
+	CountryCode string         `json:"country_code,omitempty"`
+	PluginID    string         `json:"plugin_id,omitempty"`
+	Config      map[string]any `json:"config,omitempty"`
+	Priority    int            `json:"priority,omitempty"`
 }
 
 type RedirectTarget struct {

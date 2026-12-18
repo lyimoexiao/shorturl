@@ -25,7 +25,7 @@
 - `internal/httpapi/plugin_runtime.go` 只编排首页、挑战验证、插件公开/管理 HTTP 转发、插件页面菜单与资源浏览，不包含任何具体插件业务。
 - `internal/store` 负责数据库连接、迁移、初始化和清理，不依赖 HTTP。
 - `internal/linkutil` 负责短码校验、域名/请求 Host 规范化、短链与缓存键生成；必须被 HTTP、插件建链和存储迁移共用，不能各自实现一套域名规则。
-- `internal/plugin` 负责 Manifest 与插件包校验、密钥加解密（含列表嵌套密钥）、宿主 HTTP、页面渲染、请求守卫、挑战验证、资源浏览、插件建链、Extism/WASM 运行时、解析缓存与插件生命周期；可以依赖 model/store/cache，不依赖 HTTP 层。
+- `internal/plugin` 负责 Manifest 与插件包校验、密钥加解密（含列表嵌套密钥）、宿主 HTTP、页面渲染、请求守卫、规则求值、挑战验证、资源浏览、插件建链、Extism/WASM 运行时、解析缓存与插件生命周期；可以依赖 model/store/cache，不依赖 HTTP 层。
 - `internal/balancer` 只负责选择目标和健康探测；不直接导入 `internal/plugin`，通过抽象目标和 `TargetURLResolver` 回调解析插件探测地址；不要在其中读写数据库。
 - `internal/cache` 只负责 TTL 缓存和统计；调用方负责缓存键与失效。
 - `internal/settings` 只定义运行时设置 key、默认值、范围/枚举校验和解析；不依赖 HTTP 或存储层。
@@ -58,6 +58,8 @@
 - 公开跳转 `GET /{code}` 不走后台 API 认证；后台接口使用 `requireAuth` 和管理员检查。
 - 不信任客户端传入的角色、owner、用户 ID 或审计字段。
 - 插件管理 API 仅管理员可用；`GET /api/plugins/available` 对已登录用户开放，成员只能看到已启用且 `member_usable = true` 的插件。创建/更新短链时必须在服务端再次校验插件启用状态、配置完整性、成员可用权限和目标字段 Schema，不能只靠前端隐藏。
+- 短链 `rules` 中 `type = "plugin"` 的规则必须在创建/更新时由服务端再次校验：插件已安装、已启用、配置完整、当前用户可用且声明 `rule.evaluate`，`config` 符合 Manifest 的 `rule_fields` 且不含密钥字段。短链最多 64 条规则，优先级范围 0–9999，匹配内容最长 2048 字节，目标 URL 最长 4096 字节；插件规则在对应优先级实时求值，不缓存。
+- 同一短链存在某插件的插件规则时，跳转阶段必须跳过该插件的全局 `request.guard`，避免同一插件重复执行；配置了其他插件的规则不影响未引用插件的全局守卫。
 - 短链 `domain` 字段必须经 `linkutil.NormalizeDomain` 规范化并保留非默认端口；`(domain, code)` 为唯一约束。启用 `domain.registry` 插件时，服务端必须校验绑定域名在插件的 `domains` 列表中；未启用时允许任意合法域名。
 - 插件公开 HTTP（`/__shorturl/plugins/{id}/*`）与管理 HTTP（`/__shorturl/admin/plugins/{id}/*`）必须严格分离：管理路由走 `requireAuth` 并校验管理员角色，转发上下文中的 `admin` 字段供插件判断。带有管理页面的插件若不需要公开访问，必须在 `http_handle` 中拒绝 `admin=false` 的请求。
 - 根路径 `/` 只通过 `page.render` 的 `home` 页面渲染，未命中时返回 404，禁止重定向到 `/admin/`。
@@ -87,6 +89,7 @@
 - 插件出站请求必须通过 `shorturl_http` 宿主能力：只允许 `GET`、`POST`、`HEAD`，受 Manifest 的 `allowed_hosts` / `allowed_host_fields` 约束；连接前解析并校验目标 IP，默认拒绝 loopback、私网、CGNAT、组播、未指定和特殊用途地址，只有显式开启内网配置字段时才允许受信私网/loopback，link-local 与云元数据地址始终拒绝；不跟随重定向、不转发 Cookie、不读取 `Set-Cookie`，并受请求体、响应体、请求头数量和单次超时限制。
 - 插件返回的 `target_url` 必须由宿主再次校验为 `http`/`https`、有 Host、无凭据；访问记录对 query 值统一脱敏为 `***`，上游错误不得原样返回给访问者，公开跳转统一返回 503 通用文案。
 - 插件返回的 HTML 页面、JSON 响应和资源浏览结果在转发前必须校验大小上限、UTF-8、Content-Type 白名单，并对已知密钥做脱敏；插件不得获得浏览器 Cookie、Authorization、原始请求体或进程环境。
+- `rule.evaluate` 的 `action` 只允许 `allow`、`deny`、`page`、`error`；`page` 返回 HTML、`deny` 返回脱敏消息，`error` 或插件停用/配置不完整/Schema 校验失败/求值异常时公开跳转必须安全失败为 503，不得回退放行。规则求值上下文与 `request.guard` 使用同一 `request.read` 白名单，规则阶段尚未确定目标，不传入 `target_url`；`matched: true` 且动作为 `allow`/`page` 时才应用规则静态 `target_url`（`allow` 覆盖跳转目标，`page` 写入访问记录）。
 
 ### 2.5 审计与副作用
 
@@ -94,7 +97,7 @@
 - 短链创建、更新、删除后必须同步：
   - 失效 `link:<code>` / `link:<domain>:<code>` 与域名未命中缓存 `linkmiss:<domain>:<code>`（改短码或域名时旧值和新值都要失效）。
   - 重置 balancer 中对应 `(domain, code)` 的计数和健康状态。
-- 插件安装、升级、配置更新、启用、停用、测试、清缓存和删除都必须写审计；配置审计只记录变更字段名、清除密钥字段名和 `member_usable`，不记录字段值或密钥；测试审计只记录脱敏后的步骤结果。
+- 插件安装、升级、配置更新、启用、停用、测试、清缓存和删除都必须写审计；配置审计只记录变更字段名、清除密钥字段名和 `member_usable`，不记录字段值或密钥；测试审计只记录脱敏后的步骤结果。删除插件前必须同时检查 `targets_json` 与 `rules_json` 引用，仍被短链目标或规则引用时返回冲突错误。
 - 插件配置变更、升级、停用、清缓存和删除后必须关闭对应插件运行时并删除该插件的 `target:resolve:` 缓存；启用前必须校验配置并成功加载运行时；上述管理操作均重置 balancer 状态。
 - 短链更新/删除时清理插件解析缓存；全局清缓存必须同时清空短链缓存、插件解析缓存、所有插件运行时和 balancer 健康状态。
 - 删除用户后清理其短链对应缓存和 balancer 状态。
@@ -191,6 +194,7 @@
 - 密码长度至少为系统设置中的密码最小长度（默认 8 位）；前端 `el-form` 校验与后端保持一致，编辑用户时留空表示不修改密码。
 - URL 只允许 `http` / `https`；多目标模式至少需要 2 个目标，URL 不重复。
 - 规则配置必须使用可视化编辑器（`RuleEditor.vue`），禁止用户直接编辑 JSON。
+- 插件规则（`type = "plugin"`）在 `RuleEditor.vue` 中选择已启用且声明 `rule.evaluate` 的插件，由 Manifest 的 `rule_fields` 通过 `PluginFieldControl.vue` / `PluginListField.vue` 生成可视化字段；动态 `el-form-item` 必须挂载外层短链 `el-form` 的 `prop` 与 `:rules`，由 `FormInstance.validate()` 统一校验，保存时通过 `buildPluginFieldPayload` 转换，不暴露 JSON 编辑，也不在前端硬编码具体插件规则字段。
 - 动态目标列表使用 `el-row` / `el-col`、`el-space` 和图标按钮，保持标签对齐。
 - 数字输入使用 `el-input-number`，不要用自由文本让用户输入非法权重或间隔。
 - 单链缓存 TTL 使用 `el-input-number`（0–86400 秒），并在控件旁使用 `el-text` 说明 0 表示跟随系统默认；不得使用自由文本或让用户输入 JSON。
@@ -295,7 +299,7 @@
 - 插件安装后默认禁用；必须完成配置并通过加载校验后才能启用。启用前展示权限清单并让管理员确认；升级后若权限、主机限制或密钥字段定义变化，必须重新确认启用。
 - 插件配置 Drawer 由 `config_fields` 生成 `el-form`，密钥不回显且显示“已配置/未配置”；`member_usable` 开关明确说明普通成员是否可使用。测试弹窗展示 `test_connection` 的步骤、状态、耗时和脱敏说明。
 - OpenList Explorer 使用 `PluginExplorerDialog.vue`（`el-dialog` + `el-table` + `TablePagination`），通过 `POST /api/plugins/{id}/browse` 浏览 `resource.browse` 插件暴露的实例与目录，支持单文件选择和多选追加为多目标，不在短链表单中手写实例列表。
-- 删除仅允许已禁用且未被短链引用的插件；服务端必须再次返回明确冲突错误，前端用 `ElMessage` 展示。清除插件缓存后关闭该插件运行时并清理解析缓存，页面反馈清除数量。
+- 删除仅允许已禁用且未被短链目标或短链规则引用的插件；服务端必须再次返回明确冲突错误，前端用 `ElMessage` 展示。清除插件缓存后关闭该插件运行时并清理解析缓存，页面反馈清除数量。
 - 任何插件错误都用 `ElMessage` 或表单校验展示，不把原始上游响应、JSON 配置或密钥渲染到表格单元格。
 
 ## 5. ESLint、TypeScript 与构建
@@ -382,7 +386,7 @@ go test ./internal/...
 ./scripts/package.sh
 ```
 
-并使用临时 `DATA_DIR`、临时插件 ZIP 和本地假服务做端到端验证，至少覆盖：安装、配置密钥不回显、连接测试、启用、302 跳转 `raw_url`、解析缓存复用、401 自动重登重试、相对地址保留部署前缀、目录/空地址/非法 URL/上游失败、多实例与 Explorer 浏览、主备探测切换、自定义正常状态码、禁用/删除保护、审计操作者和访问日志脱敏；以及自定义页面/挑战/中间页/公共短链/多域名插件与 iframe 页面主题。
+并使用临时 `DATA_DIR`、临时插件 ZIP 和本地假服务做端到端验证，至少覆盖：安装、配置密钥不回显、连接测试、启用、302 跳转 `raw_url`、解析缓存复用、401 自动重登重试、相对地址保留部署前缀、目录/空地址/非法 URL/上游失败、多实例与 Explorer 浏览、主备探测切换、自定义正常状态码、禁用/删除保护、审计操作者和访问日志脱敏；插件规则（`rule.evaluate`）的命中/未命中、静态目标覆盖、清除 Cookie 后放行、同一插件全局守卫跳过、停用/配置不完整/求值异常返回 503 与删除引用保护；以及自定义页面/挑战/中间页/公共短链/多域名插件与 iframe 页面主题。
 
 修改 UI 时增加实际浏览器验证：
 

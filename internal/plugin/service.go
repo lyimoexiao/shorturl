@@ -101,7 +101,7 @@ func (s *Service) AvailableFor(admin bool) ([]AvailablePluginView, error) {
 		if err != nil {
 			continue
 		}
-		if !manifest.HasExtension("target.resolve") {
+		if !manifest.HasExtension("target.resolve") && !manifest.HasExtension("rule.evaluate") {
 			continue
 		}
 		result = append(result, AvailablePluginView{
@@ -111,6 +111,7 @@ func (s *Service) AvailableFor(admin bool) ([]AvailablePluginView, error) {
 			Description:  record.Description,
 			Extensions:   manifest.Extensions,
 			TargetFields: manifest.TargetFields,
+			RuleFields:   manifest.RuleFields,
 		})
 	}
 	return result, nil
@@ -445,7 +446,7 @@ func (s *Service) Delete(id string) error {
 		return newError(ErrorUnavailable, "could not check plugin references")
 	}
 	if referenced {
-		return newError(ErrorConflict, "plugin is still used by one or more links")
+		return newError(ErrorConflict, "plugin is still used by one or more links or rules")
 	}
 	err = s.store.DB.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("plugin_id = ?", id).Delete(&model.PluginSecret{}).Error; err != nil {
@@ -578,6 +579,33 @@ func (s *Service) ValidateTargetForUser(id string, targetConfig map[string]any, 
 	}
 	normalized := ApplyDefaults(manifest.TargetFields, targetConfig)
 	if err := ValidateConfigValues(manifest.TargetFields, normalized, nil); err != nil {
+		return nil, newError(ErrorInvalid, err.Error())
+	}
+	if _, err := os.Stat(wasmPath(s.pluginDir, record, manifest)); err != nil {
+		return nil, newError(ErrorUnavailable, "plugin module file is missing")
+	}
+	return normalized, nil
+}
+
+func (s *Service) ValidateRuleForUser(id string, ruleConfig map[string]any, admin bool) (map[string]any, error) {
+	record, manifest, _, secrets, err := s.loadState(id)
+	if err != nil {
+		return nil, err
+	}
+	if !record.Enabled {
+		return nil, newError(ErrorDisabled, "plugin is disabled")
+	}
+	if !admin && !record.MemberUsable {
+		return nil, newError(ErrorForbidden, "plugin is not available to members")
+	}
+	if !manifest.HasExtension("rule.evaluate") {
+		return nil, newError(ErrorNotFound, "plugin does not support rule evaluation")
+	}
+	if err := validateCompleteConfig(manifest, mustConfig(record), secrets); err != nil {
+		return nil, newError(ErrorNotConfigured, "plugin configuration is incomplete")
+	}
+	normalized := ApplyDefaults(manifest.RuleFields, ruleConfig)
+	if err := ValidateConfigValues(manifest.RuleFields, normalized, nil); err != nil {
 		return nil, newError(ErrorInvalid, err.Error())
 	}
 	if _, err := os.Stat(wasmPath(s.pluginDir, record, manifest)); err != nil {
@@ -788,17 +816,24 @@ func (s *Service) loadSecrets(id string) (map[string]string, error) {
 
 func (s *Service) pluginReferenced(id string) (bool, error) {
 	var links []model.Link
-	if err := s.store.DB.Select("id", "targets_json").Find(&links).Error; err != nil {
+	if err := s.store.DB.Select("id", "targets_json", "rules_json").Find(&links).Error; err != nil {
 		return false, err
 	}
 	for _, link := range links {
 		var targets []model.RedirectTarget
-		if err := json.Unmarshal([]byte(link.TargetsJSON), &targets); err != nil {
-			continue
+		if err := json.Unmarshal([]byte(link.TargetsJSON), &targets); err == nil {
+			for _, target := range targets {
+				if target.Type == "plugin" && target.PluginID == id {
+					return true, nil
+				}
+			}
 		}
-		for _, target := range targets {
-			if target.Type == "plugin" && target.PluginID == id {
-				return true, nil
+		var rules []model.Rule
+		if err := json.Unmarshal([]byte(link.RulesJSON), &rules); err == nil {
+			for _, rule := range rules {
+				if strings.EqualFold(rule.Type, "plugin") && rule.PluginID == id {
+					return true, nil
+				}
 			}
 		}
 	}
@@ -851,6 +886,7 @@ func toView(record model.Plugin, manifest Manifest, config map[string]any, secre
 		AllowPrivateNetworkField: manifest.AllowPrivateNetworkField,
 		ConfigFields:             manifest.ConfigFields,
 		TargetFields:             manifest.TargetFields,
+		RuleFields:               manifest.RuleFields,
 		SecretFields:             manifest.SecretFields,
 		SecretConfigured:         secretConfigured,
 		Limits:                   manifest.Limits,
