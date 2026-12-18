@@ -64,9 +64,16 @@ func (c *Cache) Get(key string) (any, bool) {
 }
 
 func (c *Cache) Set(key string, value any) {
+	c.SetTTL(key, value, c.ttl)
+}
+
+func (c *Cache) SetTTL(key string, value any, ttl time.Duration) {
+	if ttl <= 0 {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.items[key] = item{value: value, expiresAt: time.Now().Add(c.ttl)}
+	c.items[key] = item{value: value, expiresAt: time.Now().Add(ttl)}
 	c.sets++
 }
 
@@ -77,6 +84,22 @@ func (c *Cache) Delete(key string) {
 		delete(c.items, key)
 		c.deletes++
 	}
+}
+
+func (c *Cache) DeletePrefix(prefix string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	removed := 0
+	for key := range c.items {
+		if len(key) >= len(prefix) && key[:len(prefix)] == prefix {
+			delete(c.items, key)
+			removed++
+		}
+	}
+	if removed > 0 {
+		c.deletes += uint64(removed)
+	}
+	return removed
 }
 
 func (c *Cache) Clear() int {

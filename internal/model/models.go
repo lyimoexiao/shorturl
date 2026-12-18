@@ -88,6 +88,33 @@ type Rule struct {
 }
 
 type RedirectTarget struct {
-	URL    string `json:"url"`
-	Weight int    `json:"weight,omitempty"`
+	Type     string         `json:"type,omitempty"`
+	URL      string         `json:"url,omitempty"`
+	PluginID string         `json:"plugin_id,omitempty"`
+	Config   map[string]any `json:"config,omitempty"`
+	Weight   int            `json:"weight,omitempty"`
+}
+
+type Plugin struct {
+	ID             string     `gorm:"primaryKey;size:64" json:"id"`
+	Name           string     `gorm:"size:128;not null" json:"name"`
+	Version        string     `gorm:"size:64;not null" json:"version"`
+	APIVersion     string     `gorm:"size:32;not null" json:"api_version"`
+	Description    string     `gorm:"type:text" json:"description,omitempty"`
+	ManifestJSON   string     `gorm:"type:text;not null" json:"-"`
+	ConfigJSON     string     `gorm:"type:text;not null" json:"-"`
+	ConfigRevision uint       `gorm:"not null;default:1" json:"config_revision"`
+	Enabled        bool       `gorm:"not null;default:false" json:"enabled"`
+	MemberUsable   bool       `gorm:"not null;default:false" json:"member_usable"`
+	Status         string     `gorm:"size:32;not null;default:disabled" json:"status"`
+	LastError      string     `gorm:"type:text" json:"last_error,omitempty"`
+	TestedAt       *time.Time `json:"tested_at,omitempty"`
+	InstalledAt    time.Time  `gorm:"autoCreateTime" json:"installed_at"`
+	UpdatedAt      time.Time  `gorm:"autoUpdateTime" json:"updated_at"`
+}
+
+type PluginSecret struct {
+	PluginID   string    `gorm:"primaryKey;size:64" json:"-"`
+	Ciphertext string    `gorm:"type:text;not null" json:"-"`
+	UpdatedAt  time.Time `json:"-"`
 }

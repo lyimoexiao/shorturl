@@ -29,7 +29,7 @@ func Open(path string) (*Store, error) {
 }
 
 func (s *Store) Migrate() error {
-	if err := s.DB.AutoMigrate(&model.User{}, &model.Session{}, &model.Link{}, &model.APIKey{}, &model.AuditLog{}, &model.AccessLog{}, &model.Setting{}); err != nil {
+	if err := s.DB.AutoMigrate(&model.User{}, &model.Session{}, &model.Link{}, &model.APIKey{}, &model.AuditLog{}, &model.AccessLog{}, &model.Setting{}, &model.Plugin{}, &model.PluginSecret{}); err != nil {
 		return err
 	}
 	defaults := []model.Setting{

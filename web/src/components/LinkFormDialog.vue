@@ -2,19 +2,32 @@
 import { ArrowDown, ArrowUp, Delete, Plus } from '@element-plus/icons-vue'
 import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
-import { api, type Link, type RedirectTarget, type RoutingMode, type Rule } from '../api'
+import { api, type AvailablePlugin, type Link, type RoutingMode, type Rule } from '../api'
+import { buildPluginFieldModel, buildPluginFieldPayload, buildPluginFieldRules, isValidHTTPURL, type PluginFormValue } from '../pluginFields'
 import { useAdminStore } from '../stores/admin'
+import PluginFieldControl from './PluginFieldControl.vue'
 import RuleEditor from './RuleEditor.vue'
+
+interface EditableTarget {
+  type: 'url' | 'plugin'
+  url: string
+  plugin_id: string
+  config: Record<string, PluginFormValue>
+  weight: number
+}
 
 const props = defineProps<{ modelValue: boolean; link?: Link }>()
 const emit = defineEmits<{ 'update:modelValue': [value: boolean]; saved: [] }>()
 const admin = useAdminStore()
 const saving = ref(false)
 const formRef = ref<FormInstance>()
+const availablePlugins = ref<AvailablePlugin[]>([])
+const pluginsLoading = ref(false)
+const pluginLoadMessage = ref('')
 const form = reactive({
   code: '',
   routing_mode: 'single' as RoutingMode,
-  targets: [{ url: '', weight: 1 }] as RedirectTarget[],
+  targets: [emptyTarget()] as EditableTarget[],
   probe_enabled: false,
   probe_interval_seconds: 30,
   probe_status_codes: [] as Array<number | string>,
@@ -48,12 +61,13 @@ const targetUrlRules = [
   { required: true, message: '请输入目标 URL', trigger: 'blur' },
   {
     validator: (_rule: unknown, value: string, callback: (error?: Error) => void) => {
-      if (!value || isValidURL(value)) callback()
+      if (!value || isValidHTTPURL(value)) callback()
       else callback(new Error('请输入有效的 http 或 https URL'))
     },
     trigger: 'blur'
   }
 ]
+const pluginIdRules = [{ required: true, message: '请选择插件', trigger: 'change' }]
 const rules: FormRules = {
   routing_mode: [{ required: true, message: '请选择路由模式', trigger: 'change' }],
   probe_interval_seconds: [{ required: true, message: '请设置探测间隔', trigger: 'change' }]
@@ -61,20 +75,44 @@ const rules: FormRules = {
 const visibleTargets = computed(() => form.routing_mode === 'single' ? form.targets.slice(0, 1) : form.targets)
 const probeSettingsVisible = computed(() => form.routing_mode === 'failover' || (form.routing_mode === 'round_robin' && form.probe_enabled))
 
-function isValidURL(value: string) {
+function emptyTarget(): EditableTarget {
+  return { type: 'url', url: '', plugin_id: '', config: {}, weight: 1 }
+}
+
+function normalizeTargets(link?: Link): EditableTarget[] {
+  const sources = link?.targets?.length
+    ? link.targets
+    : [{ type: 'url' as const, url: link?.destination_url || '', weight: 1 }]
+  return sources.map(target => ({
+    type: target.type === 'plugin' || (!target.type && target.plugin_id && !target.url) ? 'plugin' : 'url',
+    url: target.url || '',
+    plugin_id: target.plugin_id || '',
+    config: { ...(target.config || {}) } as Record<string, PluginFormValue>,
+    weight: target.weight && target.weight > 0 ? target.weight : 1
+  }))
+}
+
+async function loadAvailablePlugins() {
+  pluginsLoading.value = true
+  pluginLoadMessage.value = ''
   try {
-    const parsed = new URL(value)
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
-  } catch {
-    return false
+    const response = await api.get<AvailablePlugin[]>('/plugins/available')
+    availablePlugins.value = response.data
+  } catch (error: any) {
+    availablePlugins.value = []
+    pluginLoadMessage.value = error?.response?.status === 503 ? '插件服务当前不可用' : '加载可用插件失败'
+  } finally {
+    pluginsLoading.value = false
   }
 }
 
-function normalizeTargets(link?: Link): RedirectTarget[] {
-  const sources = link?.targets?.length
-    ? link.targets
-    : [{ url: link?.destination_url || '', weight: 1 }]
-  return sources.map(target => ({ url: target.url, weight: target.weight && target.weight > 0 ? target.weight : 1 }))
+function hydrateTargetConfigs() {
+  for (const target of form.targets) {
+    if (target.type !== 'plugin') continue
+    const plugin = targetPlugin(target)
+    if (!plugin) continue
+    target.config = buildPluginFieldModel(plugin.target_fields, target.config)
+  }
 }
 
 watch(() => [props.modelValue, props.link], () => {
@@ -90,6 +128,7 @@ watch(() => [props.modelValue, props.link], () => {
     active: props.link?.active ?? true,
     rules: (props.link?.rules || []).map(rule => ({ ...rule }))
   })
+  void loadAvailablePlugins().then(hydrateTargetConfigs)
 }, { immediate: true })
 
 function close() {
@@ -98,15 +137,28 @@ function close() {
 
 function targetLabel(index: number) {
   if (form.routing_mode === 'failover')
-    return index === 0 ? '主目标 URL' : '备用目标 ' + index + ' URL'
+    return index === 0 ? '主目标' : `备用目标 ${index}`
   if (form.routing_mode === 'round_robin')
-    return '目标 ' + (index + 1) + ' URL'
-  return '目标 URL'
+    return `目标 ${index + 1}`
+  return '目标'
+}
+
+function targetPlugin(target: EditableTarget) {
+  return availablePlugins.value.find(plugin => plugin.id === target.plugin_id)
+}
+
+function targetFields(target: EditableTarget) {
+  return targetPlugin(target)?.target_fields || []
+}
+
+function handleTargetPluginChange(target: EditableTarget) {
+  const plugin = targetPlugin(target)
+  target.config = buildPluginFieldModel(plugin?.target_fields || [], {})
 }
 
 function handleRoutingModeChange() {
   if (form.routing_mode !== 'single' && form.targets.length < 2)
-    form.targets.push({ url: '', weight: 1 })
+    form.targets.push(emptyTarget())
 }
 
 function addTarget() {
@@ -114,7 +166,7 @@ function addTarget() {
     ElMessage.warning('最多配置 20 个重定向目标')
     return
   }
-  form.targets.push({ url: '', weight: 1 })
+  form.targets.push(emptyTarget())
 }
 
 function removeTarget(index: number) {
@@ -131,6 +183,14 @@ function moveTarget(index: number, offset: number) {
   form.targets = nextTargets
 }
 
+function stableTargetKey(target: Record<string, unknown>) {
+  if (target.type === 'plugin') {
+    const config = Object.fromEntries(Object.entries((target.config || {}) as Record<string, unknown>).sort(([left], [right]) => left.localeCompare(right)))
+    return `plugin:${String(target.plugin_id)}:${JSON.stringify(config)}`
+  }
+  return `url:${String(target.url)}`
+}
+
 async function save() {
   if (form.routing_mode !== 'single' && form.targets.length < 2) {
     ElMessage.warning('负载均衡和主备探测至少需要两个目标地址')
@@ -142,18 +202,41 @@ async function save() {
     return
   }
   const activeTargets = form.routing_mode === 'single' ? form.targets.slice(0, 1) : form.targets
-  const urls = activeTargets.map(target => target.url.trim())
-  if (new Set(urls).size !== urls.length) {
-    ElMessage.warning('重定向目标 URL 不能重复')
+  const payloadTargets = activeTargets.map((target, index) => {
+    const weight = form.routing_mode === 'round_robin' ? target.weight || 1 : 1
+    if (target.type === 'plugin') {
+      const plugin = targetPlugin(target)
+      if (!plugin) {
+        ElMessage.warning(`请为${targetLabel(index)}选择可用的插件`)
+        return null
+      }
+      return {
+        type: 'plugin' as const,
+        plugin_id: target.plugin_id.trim(),
+        config: buildPluginFieldPayload(plugin.target_fields, target.config),
+        weight
+      }
+    }
+    return {
+      type: 'url' as const,
+      url: target.url.trim(),
+      weight
+    }
+  })
+  if (payloadTargets.includes(null)) return
+  const targets = payloadTargets as Array<Record<string, unknown>>
+  const keys = targets.map(stableTargetKey)
+  if (new Set(keys).size !== keys.length) {
+    ElMessage.warning('重定向目标不能重复')
     return
   }
   for (const [index, rule] of form.rules.entries()) {
     if (rule.type === 'geo' && !rule.country_code) {
-      ElMessage.warning('请为规则 ' + (index + 1) + ' 选择国家或地区')
+      ElMessage.warning(`请为规则 ${index + 1} 选择国家或地区`)
       return
     }
     if (rule.type !== 'geo' && !rule.pattern) {
-      ElMessage.warning('请为规则 ' + (index + 1) + ' 填写匹配内容')
+      ElMessage.warning(`请为规则 ${index + 1} 填写匹配内容`)
       return
     }
   }
@@ -167,14 +250,12 @@ async function save() {
     }
     probeStatusCodes = Array.from(new Set(parsedCodes)).sort((left, right) => left - right)
   }
+  const firstStaticURL = targets.find(target => target.type === 'url')?.url as string | undefined
   const payload = {
     code: form.code,
-    destination_url: urls[0],
+    destination_url: firstStaticURL || '',
     routing_mode: form.routing_mode,
-    targets: activeTargets.map(target => ({
-      url: target.url.trim(),
-      weight: form.routing_mode === 'round_robin' ? target.weight || 1 : 1
-    })),
+    targets,
     probe_enabled: probeEnabled,
     probe_interval_seconds: form.probe_interval_seconds,
     probe_status_codes: probeStatusCodes,
@@ -212,20 +293,48 @@ async function save() {
         </div>
       </el-form-item>
 
-      <el-card shadow="never" class="rule-card">
+      <div class="target-section-header">
+        <el-space>
+          <strong>重定向目标</strong>
+          <el-tag size="small" effect="plain">{{ visibleTargets.length }} 个</el-tag>
+        </el-space>
+        <el-button v-if="form.routing_mode !== 'single'" type="primary" plain :icon="Plus" @click="addTarget">添加目标</el-button>
+      </div>
+
+      <el-card v-for="(target, index) in visibleTargets" :key="index" shadow="never" class="target-card">
         <template #header>
-          <div class="rule-card-header">
+          <div class="target-card-header">
             <el-space>
-              <strong>重定向目标</strong>
-              <el-tag size="small" effect="plain">{{ visibleTargets.length }} 个</el-tag>
+              <strong>{{ targetLabel(index) }}</strong>
+              <el-tag size="small" effect="plain">{{ target.type === 'plugin' ? '插件目标' : '静态 URL' }}</el-tag>
             </el-space>
-            <el-button v-if="form.routing_mode !== 'single'" type="primary" plain :icon="Plus" @click="addTarget">添加目标</el-button>
+            <el-space v-if="form.routing_mode !== 'single'" :size="4">
+              <el-button circle text :disabled="index === 0" :icon="ArrowUp" aria-label="上移目标" @click="moveTarget(index, -1)" />
+              <el-button circle text :disabled="index === visibleTargets.length - 1" :icon="ArrowDown" aria-label="下移目标" @click="moveTarget(index, 1)" />
+              <el-button circle text type="danger" :disabled="visibleTargets.length <= 1" :icon="Delete" aria-label="删除目标" @click="removeTarget(index)" />
+            </el-space>
           </div>
         </template>
-        <el-row v-for="(target, index) in visibleTargets" :key="index" :gutter="12" align="top">
-          <el-col :span="form.routing_mode === 'round_robin' ? 14 : form.routing_mode === 'failover' ? 18 : 24">
-            <el-form-item :label="targetLabel(index)" :prop="'targets.' + index + '.url'" :rules="targetUrlRules">
+        <el-row :gutter="12">
+          <el-col :span="8">
+            <el-form-item :label="index === 0 && form.routing_mode === 'failover' ? '主目标类型' : '目标类型'">
+              <el-select v-model="target.type" style="width: 100%">
+                <el-option label="静态 URL" value="url" />
+                <el-option label="插件目标" value="plugin" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col v-if="target.type === 'url'" :span="form.routing_mode === 'round_robin' ? 12 : 16">
+            <el-form-item :label="targetLabel(index) + ' URL'" :prop="'targets.' + index + '.url'" :rules="targetUrlRules">
               <el-input v-model="target.url" placeholder="https://example.com/landing" />
+            </el-form-item>
+          </el-col>
+          <el-col v-else :span="form.routing_mode === 'round_robin' ? 12 : 16">
+            <el-form-item label="插件" :prop="'targets.' + index + '.plugin_id'" :rules="pluginIdRules">
+              <el-select v-model="target.plugin_id" filterable :loading="pluginsLoading" placeholder="选择已启用的插件" no-data-text="暂无可用插件" style="width: 100%" @change="handleTargetPluginChange(target)">
+                <el-option v-for="plugin in availablePlugins" :key="plugin.id" :label="`${plugin.name} (${plugin.id})`" :value="plugin.id" />
+                <el-option v-if="target.plugin_id && !targetPlugin(target)" :label="`${target.plugin_id}（当前不可用）`" :value="target.plugin_id" />
+              </el-select>
             </el-form-item>
           </el-col>
           <el-col v-if="form.routing_mode === 'round_robin'" :span="4">
@@ -233,16 +342,27 @@ async function save() {
               <el-input-number v-model="target.weight" :min="1" :max="1000" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
-          <el-col v-if="form.routing_mode !== 'single'" :span="6">
-            <el-form-item label="操作">
-              <el-space>
-                <el-button circle text :disabled="index === 0" :icon="ArrowUp" aria-label="上移目标" @click="moveTarget(index, -1)" />
-                <el-button circle text :disabled="index === visibleTargets.length - 1" :icon="ArrowDown" aria-label="下移目标" @click="moveTarget(index, 1)" />
-                <el-button circle text type="danger" :disabled="visibleTargets.length <= 1" :icon="Delete" aria-label="删除目标" @click="removeTarget(index)" />
-              </el-space>
-            </el-form-item>
-          </el-col>
         </el-row>
+        <template v-if="target.type === 'plugin'">
+          <el-row v-if="targetPlugin(target)" :gutter="12" class="target-plugin-fields">
+            <el-col v-for="field in targetFields(target)" :key="field.key" :span="field.type === 'boolean' ? 12 : 24">
+              <el-form-item :label="field.label" :prop="'targets.' + index + '.config.' + field.key" :rules="buildPluginFieldRules(field)">
+                <div class="plugin-field">
+                  <PluginFieldControl v-model="target.config[field.key]" :field="field" />
+                  <el-text v-if="field.description" type="info" size="small">{{ field.description }}</el-text>
+                </div>
+              </el-form-item>
+            </el-col>
+            <el-col v-if="targetFields(target).length === 0" :span="24">
+              <el-text type="info" size="small">该插件无需额外目标参数</el-text>
+            </el-col>
+          </el-row>
+          <el-text v-else-if="target.plugin_id" type="warning" size="small" class="target-plugin-notice">当前选择的插件不可用，请重新选择</el-text>
+          <el-text v-else-if="!pluginsLoading" type="info" size="small" class="target-plugin-notice">{{ pluginLoadMessage || '暂无可用的插件目标，请先在插件管理中启用插件' }}</el-text>
+        </template>
+      </el-card>
+
+      <el-card shadow="never" class="rule-card target-probe-card">
         <el-form-item v-if="form.routing_mode === 'round_robin'" label="存活探测">
           <div style="display: flex; align-items: center; gap: 12px; width: 100%">
             <el-switch v-model="form.probe_enabled" active-text="开启" inactive-text="关闭" />
@@ -264,6 +384,8 @@ async function save() {
           </el-col>
         </el-row>
         <el-text v-if="probeSettingsVisible" type="info" size="small" style="display: block; margin: -8px 0 14px">{{ form.routing_mode === 'failover' ? '探测响应命中配置状态码时视为健康；留空时 200-399 均视为正常' : '仅向健康目标按权重轮询，全部异常时回退到正常轮询；留空时 200-399 均视为正常' }}</el-text>
+        <el-text v-else-if="form.routing_mode === 'round_robin'" type="info" size="small">开启后按间隔探测目标健康状态，插件目标会先解析下载地址再探测</el-text>
+        <el-text v-else type="info" size="small">单目标模式不执行健康探测，命中规则或直接跳转到唯一目标</el-text>
       </el-card>
 
       <el-row :gutter="16">

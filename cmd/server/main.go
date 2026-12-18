@@ -12,6 +12,7 @@ import (
 	"shorturl/internal/config"
 	"shorturl/internal/geo"
 	"shorturl/internal/httpapi"
+	"shorturl/internal/plugin"
 	"shorturl/internal/store"
 )
 
@@ -44,8 +45,16 @@ func main() {
 	}
 	go database.StartCleanupLoop(context.Background())
 
-	server := httpapi.NewServer(cfg, database, cache.New(5*time.Minute))
+	linkCache := cache.New(5 * time.Minute)
+	server := httpapi.NewServer(cfg, database, linkCache)
 	server.SetGeo(geoLookup)
+	pluginService, err := plugin.NewService(database, linkCache, cfg.DataDir, cfg.PluginDir, cfg.SecretKey)
+	if err != nil {
+		log.Printf("plugins disabled: %v", err)
+	} else {
+		defer pluginService.Close()
+		server.SetPlugins(pluginService)
+	}
 	log.Printf("shorturl listening on %s", cfg.ListenAddr)
 	if err := http.ListenAndServe(cfg.ListenAddr, server.Routes()); err != nil {
 		log.Fatal(err)

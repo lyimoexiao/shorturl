@@ -4,21 +4,21 @@
 
 1. [开发文档](docs/development.md)：当前架构、数据模型、运行流程与功能边界。
 2. [项目规范](docs/code-standards.md)：代码、Element Plus 页面、交互、构建与提交流程规范。
-3. [插件生态规划](docs/plugin-roadmap.md)：动态插件目标、插件宿主与 OpenList 官方插件规划；该文档描述未来方案，不是当前已实现能力。
+3. [插件生态与 ABI](docs/plugin-roadmap.md)：当前插件 ABI、宿主安全边界、官方 OpenList 插件与后续路线；其中“后续路线”章节不代表当前已实现能力。
 4. 与任务直接相关的源码与配置，不要只读文档后猜测实现。
 
 如果改动改变了接口、状态流转、权限、数据模型或用户可见行为，必须在同一次变更中同步更新文档。
 
 ## 项目基线
 
-- 后端：Go 1.23、chi、GORM、SQLite（WAL）、进程内 TTL 缓存、MaxMind GeoIP。
+- 后端：Go 1.23、chi、GORM、SQLite（WAL）、进程内 TTL 缓存、MaxMind GeoIP、Extism/Wazero WASM 插件运行时。
 - 前端：Vue 3、TypeScript、Vite、Element Plus、Pinia、Vue Router、Axios、ECharts。
 - 管理后台入口：`/admin/`；API 前缀：`/api`；短链跳转：`/{code}`。
 - 默认存储：`data/shorturl.db`；默认缓存：进程内 TTL 缓存。
 - 前端 Lint：`@antfu/eslint-config`；后端格式与检查：`gofmt`、`go vet`、`go test`。
 - 许可证：MIT，见 `LICENSE`。
 - 远端：`origin`，分支：`main`。
-- 官方插件仓库（筹备中）：`https://github.com/lyimoexiao/shorturl-plugins`；首个官方插件规划为 OpenList 动态下载直链插件，尚未实现。
+- 官方插件仓库（已实现）：`https://github.com/lyimoexiao/shorturl-plugins`；首个官方插件 `official.openlist` 已实现，将 OpenList 文件路径解析为下载直链。主仓库保持 Go 1.23；插件模块使用 Go 1.24 构建 WASM（`//go:wasmexport`）。
 
 ## 不可擅自改变的产品决策
 
@@ -42,6 +42,13 @@
 - 支持亮色/暗色主题。切换按钮放在固定侧栏底部、用户信息右侧；登录页右上角也提供同一入口。默认跟随系统，手动切换持久化到 `localStorage`。
 - `ElAlert` 只用于确实需要强调的一次性/风险提示，例如 API Key 仅显示一次；普通说明使用 `el-text`，操作反馈使用 `ElMessage`，确认使用 `ElMessageBox`，表单错误使用校验规则。
 - 颜色、边框、背景优先使用 `--el-*` 和项目已定义的侧栏变量，不新增破坏暗色模式的硬编码色块。
+- 插件目标可与静态 URL 混用；静态目标与插件目标均参与多目标路由和探测。
+- 插件配置与目标配置完全由 Manifest Schema 驱动 Element Plus 控件，禁止手写 JSON。
+- 插件管理页 `/admin/plugins` 仅管理员可见；安装/升级使用 `el-dialog` + `el-upload`，配置使用右侧 `el-drawer`，测试结果使用 `el-dialog`，删除/清缓存使用 `ElMessageBox.confirm`。
+- 插件密钥必须加密保存且管理接口不回显，只返回是否已配置；留空保持原值，已配置的必填密钥不强制重新输入，已配置的非必填密钥可勾选清除。
+- 短链规则先于插件解析执行；插件解析结果必须再次验证为合法的 `http`/`https` 地址，访问记录只保存脱敏后的目标 URL，解析失败对访问者返回通用 503。
+- 插件配置、升级、启停、清缓存、删除必须同步关闭插件运行时、清理插件解析缓存并重置 balancer 探测状态；删除仅允许已禁用且未被短链引用的插件；全局清缓存也要清理插件运行时和解析缓存。
+- OpenList 对接逻辑只能位于独立插件仓库，核心代码不得写 OpenList 特判；插件出站 HTTP 必须经过宿主域名白名单、SSRF 防护、无重定向和响应大小/超时限制。
 
 完整约束见 [项目规范](docs/code-standards.md)。
 
@@ -56,23 +63,27 @@
 | `internal/httpapi` | 路由、认证、业务处理器、校验、审计 |
 | `internal/balancer` | 加权轮询、主备选择、健康探测 |
 | `internal/cache` | 进程内 TTL 缓存与状态统计 |
+| `internal/plugin` | 插件 Manifest/包校验、密钥加密、宿主 HTTP、Extism 运行时、解析缓存与生命周期 |
 | `internal/geo` | MaxMind GeoIP 查询 |
 | `web/src/components` | Element Plus 页面与功能组件 |
 | `web/src/stores` | Pinia 状态层（会话、后台数据、主题） |
 | `web/src/router` | Vue Router 懒加载路由与权限守卫 |
+| `web/src/pluginFields.ts` | 插件 Schema 字段模型、校验规则与提交转换 |
 | `web/src/api.ts` | 共享 Axios 实例与接口类型 |
 | `web/src/style.css` | 全局布局、主题变量和组件补充样式 |
 | `docs` | 面向 Agent 和开发者的架构与规范文档 |
 
 不要新增无必要的顶层目录。功能应落在既有包边界内；确实需要拆分时，先确认职责并同步文档。
 
+`internal/balancer` 不直接依赖 `internal/plugin`，通过 `TargetURLResolver` 回调解析插件探测地址；`internal/httpapi` 只编排插件服务，不承载插件特定逻辑。OpenList 源码与构建脚本位于独立仓库。
+
 ## 工作流程
 
 1. 确认需求对应的真实运行路径，从输入、校验、持久化、缓存到界面展示完整追踪。
 2. 优先修复根因，不覆盖症状；检查同模式的其他调用点和同类页面是否也需要一并处理。
 3. 保持改动聚焦，不顺手重构无关代码，不改变用户没有要求改变的产品决策。
-4. 修改前端时同步检查 Element Plus 组件用法、中文 locale、暗色模式、分页、空状态和响应式布局。
-5. 修改后端时同步检查权限、资源归属、审计记录、缓存失效和负载均衡状态重置。
+4. 修改前端时同步检查 Element Plus 组件用法、中文 locale、暗色模式、分页、空状态、响应式布局，以及插件 Schema 表单和密钥不回显行为。
+5. 修改后端时同步检查权限、资源归属、审计记录、缓存失效、插件运行时关闭和负载均衡状态重置。
 6. 运行对应验证；涉及 UI 时在浏览器中实际查看亮暗两种主题。
 7. 更新受影响的文档，检查 diff 中只有本次目标文件。
 
@@ -84,6 +95,7 @@
 gofmt -w cmd/server internal
 go vet ./...
 go test ./...
+go test -race ./...
 ```
 
 前端：
@@ -94,7 +106,16 @@ npm run lint
 npm run build
 ```
 
-后端测试和破坏性实验使用临时 `DATA_DIR`，不要直接操作或提交 `data/`。涉及并发、探测或缓存时优先补充对应 package 的测试，并根据风险运行 `go test -race ./...`。
+官方插件仓库（需要 Go 1.24 或更高版本）：
+
+```bash
+cd <shorturl-plugins>/plugins/openlist
+go test ./internal/openlist
+./scripts/build.sh
+./scripts/package.sh
+```
+
+后端测试和破坏性实验使用临时 `DATA_DIR`，不要直接操作或提交 `data/`。涉及插件、并发、探测或缓存时，使用本地假 OpenList 服务和临时插件 ZIP 做端到端验证，并优先运行 `go test -race ./...`。
 
 ## Git 与提交
 
@@ -107,13 +128,17 @@ npm run build
   - `docs: add agent development guides`
 - 不要提交 `web/dist`、`web/node_modules`、`data/`、环境文件或临时数据库。
 - 除非用户明确说只保留本地改动，完成验证后提交并推送到 `origin main`；推送前确认提交作者来自全局配置，工作区只包含预期文件。
+- 官方插件仓库也使用同一全局 Git 配置、单行 Conventional Commits 和 `main` 分支；不要提交 `plugin.wasm`、`dist/` 或临时 ZIP 包。
 
 ## 完成前自检
 
 - 功能是否覆盖了完整路径，而不只是单个函数或单个按钮？
 - 是否保留了固定侧栏、中文 Element Plus、右侧短链 Drawer、分页、审计详情和主题切换位置等既有决策？
 - 是否没有滥用 `ElAlert`、没有手写基础表单控件、没有把 JSON 直接暴露给用户编辑？
+- 插件配置和目标表单是否由 Schema 驱动、密钥是否不回显且留空保持原值、管理员权限与成员可用是否在服务端校验？
+- 插件解析失败是否返回通用 503、解析 URL 是否复验、访问日志是否脱敏，插件变更是否清理运行时/解析缓存并重置 balancer？
 - 是否检查了亮色、暗色、登录页、表格、弹窗和抽屉？
-- `npm run lint`、`npm run build`、`go vet ./...`、`go test ./...` 是否按影响范围通过？
+- `npm run lint`、`npm run build`、`go vet ./...`、`go test ./...`、`go test -race ./...` 是否按影响范围通过？
+- 官方 OpenList 插件的单测、WASM 构建和 ZIP 打包是否通过？
 - 文档是否与当前行为一致？
 - 最终回复是否简洁说明了变更、验证结果和提交哈希？

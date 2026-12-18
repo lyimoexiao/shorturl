@@ -205,6 +205,9 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 		s.cache.Delete("link:" + link.Code)
 		s.resolver.Reset(link.Code)
 	}
+	if len(links) > 0 && s.plugins != nil {
+		s.plugins.ClearResolveCache()
+	}
 	s.audit(&current.ID, "delete", "user", strconv.FormatUint(id, 10), clientIP(r), map[string]any{"username": user.Username})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }

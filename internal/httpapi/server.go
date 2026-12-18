@@ -12,6 +12,7 @@ import (
 	"shorturl/internal/config"
 	"shorturl/internal/geo"
 	"shorturl/internal/model"
+	"shorturl/internal/plugin"
 	"shorturl/internal/store"
 )
 
@@ -20,6 +21,7 @@ type Server struct {
 	store    *store.Store
 	cache    *cache.Cache
 	geo      *geo.Lookup
+	plugins  *plugin.Service
 	resolver *balancer.Resolver
 	static   http.Handler
 }
@@ -42,6 +44,10 @@ func NewServer(cfg config.Config, database *store.Store, linkCache *cache.Cache)
 
 func (s *Server) SetGeo(lookup *geo.Lookup) {
 	s.geo = lookup
+}
+
+func (s *Server) SetPlugins(service *plugin.Service) {
+	s.plugins = service
 }
 
 func (s *Server) Routes() http.Handler {
@@ -77,6 +83,16 @@ func (s *Server) Routes() http.Handler {
 		api.With(s.requireAuth).Put("/settings", s.updateSettings)
 		api.With(s.requireAuth).Get("/cache", s.cacheStatus)
 		api.With(s.requireAuth).Delete("/cache", s.clearCache)
+		api.With(s.requireAuth).Get("/plugins/available", s.availablePlugins)
+		api.With(s.requireAuth).Get("/plugins", s.listPlugins)
+		api.With(s.requireAuth).Post("/plugins/install", s.installPlugin)
+		api.With(s.requireAuth).Post("/plugins/{id}/upgrade", s.upgradePlugin)
+		api.With(s.requireAuth).Put("/plugins/{id}/config", s.updatePluginConfig)
+		api.With(s.requireAuth).Post("/plugins/{id}/enable", s.enablePlugin)
+		api.With(s.requireAuth).Post("/plugins/{id}/disable", s.disablePlugin)
+		api.With(s.requireAuth).Post("/plugins/{id}/test", s.testPlugin)
+		api.With(s.requireAuth).Post("/plugins/{id}/cache/clear", s.clearPluginCache)
+		api.With(s.requireAuth).Delete("/plugins/{id}", s.deletePlugin)
 	})
 	r.Get("/{code}", s.redirect)
 	return r

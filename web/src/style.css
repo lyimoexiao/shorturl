@@ -401,6 +401,107 @@ body {
   word-break: break-word;
 }
 
+.plugin-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.plugin-cell-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.plugin-last-error {
+  display: block;
+  max-width: 100%;
+}
+
+.plugin-drawer-summary {
+  margin-bottom: 20px;
+}
+
+.plugin-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.plugin-field > .el-text {
+  display: block;
+}
+
+.plugin-secret-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.plugin-host-note {
+  display: block;
+  margin-top: 12px;
+}
+
+.plugin-test-table {
+  margin-top: 16px;
+}
+
+.plugin-upload,
+.plugin-upload .el-upload-dragger {
+  width: 100%;
+}
+
+.target-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 4px 0 12px;
+}
+
+.target-card {
+  margin-bottom: 12px;
+  background: var(--el-fill-color-extra-light);
+}
+
+.target-card .el-card__header {
+  padding: 10px 14px;
+}
+
+.target-card .el-card__body {
+  padding: 14px 14px 2px;
+}
+
+.target-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.target-card .el-form-item {
+  margin-bottom: 16px;
+}
+
+.target-plugin-fields {
+  margin-top: 2px;
+}
+
+.target-plugin-notice {
+  display: block;
+  margin: -4px 0 12px;
+}
+
+.target-probe-card {
+  margin-top: 4px;
+}
+
 @media (max-width: 1200px) {
   body {
     min-width: 0;

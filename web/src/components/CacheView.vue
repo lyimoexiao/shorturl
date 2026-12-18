@@ -26,7 +26,18 @@ const hitRatePercent = computed(() => (status.value.hit_rate * 100).toFixed(1) +
 watch(() => status.value.keys.length, () => { currentPage.value = 1 })
 
 function entryCode(key: string) {
-  return key.startsWith('link:') ? key.slice(5) : key
+  if (key.startsWith('link:')) return key.slice(5)
+  if (key.startsWith('target:resolve:')) {
+    const parts = key.slice('target:resolve:'.length).split(':')
+    return parts[0] || '插件解析'
+  }
+  return key
+}
+
+function entryMeta(key: string) {
+  if (key.startsWith('link:')) return { label: '短链', type: 'primary' as const }
+  if (key.startsWith('target:resolve:')) return { label: '插件解析', type: 'success' as const }
+  return { label: '其他', type: 'info' as const }
 }
 
 async function loadStatus() {
@@ -43,7 +54,7 @@ async function loadStatus() {
 
 async function clearCache() {
   try {
-    await ElMessageBox.confirm('清除后所有短链缓存将被移除，后续访问会重新从数据库加载，确认继续吗？', '清除缓存', { type: 'warning', confirmButtonText: '清除', cancelButtonText: '取消' })
+    await ElMessageBox.confirm('清除后所有短链缓存、插件解析缓存和探测健康状态将被移除，后续访问会重新加载和解析，确认继续吗？', '清除缓存', { type: 'warning', confirmButtonText: '清除', cancelButtonText: '取消' })
   } catch {
     return
   }
@@ -74,7 +85,7 @@ onMounted(loadStatus)
     <el-card shadow="never">
       <template #header>
         <div class="card-header">
-          <el-text type="info" size="small">当前已缓存的短链解析结果及剩余有效期</el-text>
+          <el-text type="info" size="small">当前已缓存的短链数据、插件目标解析结果及剩余有效期</el-text>
           <el-space>
             <el-button :icon="Refresh" :loading="loading" @click="loadStatus">刷新</el-button>
             <el-button type="danger" plain :icon="Delete" :loading="clearing" @click="clearCache">清除缓存</el-button>
@@ -82,7 +93,8 @@ onMounted(loadStatus)
         </div>
       </template>
       <el-table :data="pagedKeys" v-loading="loading" stripe>
-        <el-table-column label="短码" width="180"><template #default="scope"><el-tag effect="plain">{{ entryCode(scope.row.key) }}</el-tag></template></el-table-column>
+        <el-table-column label="类型" width="100"><template #default="scope"><el-tag :type="entryMeta(scope.row.key).type" effect="plain">{{ entryMeta(scope.row.key).label }}</el-tag></template></el-table-column>
+        <el-table-column label="标识" width="180"><template #default="scope"><el-tag effect="plain">{{ entryCode(scope.row.key) }}</el-tag></template></el-table-column>
         <el-table-column prop="key" label="缓存键" min-width="220"><template #default="scope"><el-text tag="code">{{ scope.row.key }}</el-text></template></el-table-column>
         <el-table-column label="过期时间" width="190"><template #default="scope">{{ new Date(scope.row.expires_at).toLocaleString('zh-CN') }}</template></el-table-column>
         <el-table-column label="剩余时间" width="120"><template #default="scope">{{ scope.row.ttl_remaining_seconds }} 秒</template></el-table-column>

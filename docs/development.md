@@ -1,10 +1,8 @@
 # ShortURL 开发文档
 
-本文描述 ShortURL 当前的架构、数据模型、运行路径和实现边界。规范与界面约束见 [项目规范](code-standards.md)，Agent 入口见 [AGENTS.md](../AGENTS.md)。
+本文描述 ShortURL 当前的架构、数据模型、运行路径和实现边界。规范与界面约束见 [项目规范](code-standards.md)，Agent 入口见 [AGENTS.md](../AGENTS.md)，插件 ABI 与后续路线见 [插件生态说明](plugin-roadmap.md)。
 
-文档中的“当前行为”应当与源码保持一致。未实现的构想写在 issue 或任务说明中，不要写成现有能力。
-
-插件生态、动态插件目标和 OpenList 官方插件目前属于规划能力，见 [插件生态规划](plugin-roadmap.md)；当前实现仍仅支持静态 `http` / `https` 跳转目标。
+文档中的“当前行为”应当与源码保持一致。未实现的构想不要写成现有能力。
 
 ## 1. 系统概览
 
@@ -18,12 +16,13 @@
                               ├── store（GORM / SQLite）
                               ├── cache（进程内 TTL）
                               ├── geo（MaxMind GeoIP）
-                              └── balancer（目标选择与健康探测）
+                              ├── balancer（目标选择与健康探测）
+                              └── plugin（Extism WASM 宿主与目标解析）
 ```
 
 - 后端为单进程 Go 服务，默认监听 `:8080`。
 - 数据库默认为 SQLite，路径 `data/shorturl.db`，启用 WAL。
-- 链接解析缓存和探测健康状态都在进程内，重启后清空。
+- 短链解析缓存、插件解析缓存、插件运行时和探测健康状态都在进程内，重启后清空。
 - 开发时 Vite 运行在 `5173`，将 `/api`、`/health`、`/admin` 代理到 `8080`。
 - 生产构建后，Go 服务从 `web/dist` 提供 `/admin/` 静态资源，并回退到 SPA 的 `index.html`。
 - 管理后台通过 `http://localhost:5173/admin/`（开发）或 `http://localhost:8080/admin/`（构建后）访问。
@@ -32,11 +31,14 @@
 
 | 区域 | 选型 | 说明 |
 | --- | --- | --- |
-| 后端语言 | Go 1.23 | `go.mod` |
+| 后端语言 | Go 1.23 | 主仓库 `go.mod` |
 | HTTP 路由 | `github.com/go-chi/chi/v5` | 路由、中间件 |
 | ORM / 数据库 | GORM + `glebarez/sqlite` | 模型迁移与 SQLite |
 | 密码与令牌 | `golang.org/x/crypto/bcrypt`、SHA-256 | 密码与 token 摘要 |
 | GeoIP | `oschwald/maxminddb-golang` | `.mmdb` 国家查询 |
+| 插件运行时 | `github.com/extism/go-sdk` + Wazero | 受控 WASM 插件 |
+| 并发去重 | `golang.org/x/sync/singleflight` | 同目标并发解析合并 |
+| 官方插件 | Go 1.24 + `github.com/extism/go-pdk` | OpenList 插件使用 `//go:wasmexport` 构建 WASM |
 | 前端框架 | Vue 3 + TypeScript | Composition API + `<script setup lang="ts">` |
 | UI | Element Plus + `@element-plus/icons-vue` | 中文 locale、亮暗主题 |
 | 状态与路由 | Pinia + Vue Router 4 | 懒加载路由与守卫 |
@@ -48,18 +50,20 @@
 ## 3. 目录职责
 
 ```text
-cmd/server/                 Go 入口，装配配置、数据库、GeoIP、缓存和 HTTP 服务
+cmd/server/                 Go 入口，装配配置、数据库、GeoIP、缓存、插件服务和 HTTP 服务
 internal/balancer/          加权轮询、主备选择、HEAD/GET 健康探测及探测缓存
-internal/cache/             进程内 TTL 缓存、命中统计、清空
+internal/cache/             进程内 TTL 缓存、命中统计、前缀删除和清空
 internal/config/            环境变量与默认值
 internal/geo/               MaxMind 国家库读取
-internal/httpapi/           Routes、认证、用户、短链、会话、缓存、日志、统计
-internal/model/             User、Session、Link、APIKey、AuditLog、AccessLog、Setting
+internal/httpapi/           Routes、认证、用户、短链、插件、会话、缓存、日志、统计
+internal/model/             User、Session、Link、APIKey、AuditLog、AccessLog、Setting、Plugin
+internal/plugin/            Manifest、插件包、密钥加密、宿主 HTTP、WASM 运行时和服务
 internal/store/             打开 SQLite、AutoMigrate、EnsureAdmin、Cleanup
 web/src/components/         页面组件与功能组件
 web/src/router/             /admin/ history 路由和登录/管理员守卫
 web/src/stores/             session、admin、theme 三个 Pinia store
 web/src/api.ts              Axios 实例与接口响应类型
+web/src/pluginFields.ts     插件 Schema 字段模型、校验和提交转换
 web/src/style.css           全局布局、侧栏主题变量、响应式规则
 docs/                       开发文档和项目规范
 ```
@@ -67,9 +71,12 @@ docs/                       开发文档和项目规范
 目录边界：
 
 - `cmd/server` 只做装配，不写业务逻辑。
-- `internal/httpapi` 可以依赖 model/store/cache/geo/balancer，不反向依赖。
+- `internal/httpapi` 可以依赖 model/store/cache/geo/balancer/plugin，不反向依赖。
 - `internal/store` 不处理 HTTP；模型相关持久化、迁移和清理任务在此完成。
 - `internal/balancer` 与 `internal/cache` 不依赖 HTTP 层。
+- `internal/balancer` 只接收抽象 `model.RedirectTarget` 和可选的目标 URL 解析回调，不直接依赖 `internal/plugin`。
+- `internal/plugin` 封装插件契约、权限、密钥、运行时、缓存和生命周期，不把 OpenList 特判写进 `internal/httpapi`。
+- OpenList 插件源码与构建脚本位于独立仓库 `lyimoexiao/shorturl-plugins`，不复制 OpenList 源码。
 - 前端页面和功能组件集中在 `web/src/components`；跨页面共享状态放 `web/src/stores`；路由只在 `web/src/router` 注册。
 
 ## 4. 启动与装配
@@ -85,7 +92,8 @@ docs/                       开发文档和项目规范
 5. `geo.Open` 加载 GeoIP 数据库；文件不存在时只记录日志并禁用 GeoIP 查询。
 6. 启动时执行一次 `Cleanup`，并启动每 6 小时运行一次的清理任务。
 7. 创建 `cache.New(5 * time.Minute)`，构造 `httpapi.Server` 和 `balancer.Resolver`。
-8. 监听 `LISTEN_ADDR` 并挂载 `Routes()`。
+8. `plugin.NewService` 初始化插件目录、密钥加密器和插件服务；初始化失败时只记录 `plugins disabled`，不阻塞静态短链服务启动。
+9. 监听 `LISTEN_ADDR` 并挂载 `Routes()`；进程退出时关闭插件运行时。
 
 ### 4.2 前端启动顺序
 
@@ -113,8 +121,27 @@ docs/                       开发文档和项目规范
 | `Link` | `code` 唯一、`destination_url`、`routing_mode`、`targets_json`、`probe_*`、`owner_id`、`rules_json` | 多目标、探测配置、规则以 JSON 文本保存，API 输出时解析为结构化字段 |
 | `APIKey` | `name`、`key_hash`、`prefix`、`last_used_at`、`revoked_at` | 原始密钥只在创建响应中返回一次 |
 | `AuditLog` | `user_id`、`action`、`resource_type`、`resource_id`、`detail_json`、`ip` | 记录管理操作；读取时补充当前用户名 |
-| `AccessLog` | `link_id`、`code`、`status`、`target_url`、`ip`、`country_code`、`user_agent`、`referer`、`user_id` | 短链存在时的跳转结果（含 403）都会记录；无效短码 404 不记录 |
+| `AccessLog` | `link_id`、`code`、`status`、`target_url`、`ip`、`country_code`、`user_agent`、`referer`、`user_id` | 短链存在时的跳转结果（含 403、503）都会记录；无效短码 404 不记录 |
 | `Setting` | `key` 主键、`value` | 当前保存保留天数与会话时长 |
+| `Plugin` | `id` 主键、`version`、`manifest_json`、`config_json`、`config_revision`、`enabled`、`member_usable`、`status`、`last_error` | 插件元数据、非敏感配置和状态；Manifest 与配置为 JSON 文本 |
+| `PluginSecret` | `plugin_id` 主键、`ciphertext`、`updated_at` | AES-256-GCM 加密后的插件密钥集合，与插件主表分开保存 |
+
+`Link.TargetsJSON` 使用向后兼容的 `RedirectTarget` 联合结构：
+
+```json
+{
+  "type": "url | plugin",
+  "url": "静态目标 URL，仅 type=url 时存在",
+  "plugin_id": "官方或第三方插件 ID，仅 type=plugin 时存在",
+  "config": {"path": "/downloads/demo.zip"},
+  "weight": 1
+}
+```
+
+- 历史记录缺少 `type` 且 `url` 非空时按 `url` 读取。
+- `Link.DestinationURL` 保留用于兼容旧客户端：存在静态目标时保存第一个静态目标的 URL；纯插件短链该字段为空字符串。
+- 插件目标按 `plugin_id` 与规范化配置摘要去重。
+- 规则中的 `target_url` 覆盖仍只接受静态 `http` / `https` 地址，不支持引用插件目标。
 
 默认设置：
 
@@ -129,6 +156,14 @@ docs/                       开发文档和项目规范
 - 审计日志早于 `audit_retention_days` 会被删除。
 - 已过期的会话会被删除。
 
+插件存储：
+
+- 插件包安装到 `PLUGIN_DIR/<plugin_id>/<version>-<wasm_sha256前12位>/`，只写入规范化后的 `manifest.json` 和入口 `.wasm`。
+- `Plugin.ManifestJSON` 保存规范化 Manifest（包含计算得到的 `entrypoint_sha256`）；`Plugin.ConfigJSON` 只保存非敏感配置。
+- 插件密钥以 `v1:` 前缀的 AES-256-GCM 密文保存在 `PluginSecret`，同一插件全部密钥字段 JSON 序列化后整体加密。
+- 加密主密钥优先使用 `SHORTURL_SECRET_KEY`（32 字节十六进制、Base64 或原始 32 字节）；未配置时首次启动生成 `DATA_DIR/secret.key`（权限 `0600`）并复用。当前不提供密钥轮换工具。
+- 插件密码不会出现在 `PluginView.Config`、审计详情、访问记录或测试结果中；管理接口只返回 `secret_configured` 布尔状态。
+
 ## 6. 后端关键流程
 
 ### 6.1 认证、会话与权限
@@ -137,33 +172,37 @@ docs/                       开发文档和项目规范
 
 - 登录：校验 bcrypt 密码，创建随机会话 token，数据库保存 SHA-256 摘要，通过 `shorturl_session` Cookie 返回。
 - Cookie 属性：`HttpOnly`、`SameSite=Lax`，TLS 请求启用 `Secure`。
-- API 访问：支持 `X-API-Key` 与 `Authorization: Bearer <key>`；API Key 校验哈希且必须未撤销。
+- API 访问：支持 `Authorization: Bearer <key>` 与 `X-API-Key`；API Key 校验哈希且必须未撤销。
 - `requireAuth` 保护 `/api` 下除登录外的所有路由。
 - `/api/auth/me` 返回当前用户，`/api/auth/logout` 删除当前会话。
 
 权限规则：
 
-- 管理员：可查看和管理全部短链、API Key、会话、访问记录和统计；可访问用户、操作审计、缓存、系统设置。
-- 成员：仅能访问自己的短链、API Key、访问记录、统计和会话。
+- 管理员：可查看和管理全部短链、API Key、会话、访问记录、统计、插件、用户、操作审计、缓存和系统设置。
+- 成员：仅能访问自己的短链、API Key、访问记录、统计和会话；只能选择管理员明确标记为“成员可用”的已启用插件目标。
 - 管理员身份校验由 `isAdmin` 和处理器内的 403 检查完成。
 - 不能删除当前登录用户；不能删除或停用最后一个有效管理员。
+- 插件安装、升级、配置、启停、测试、清缓存和卸载仅管理员可用；插件列表仅管理员可见。`/api/plugins/available` 对所有已登录用户开放，但按角色过滤可用插件。
 
 ### 6.2 短链解析与跳转
 
 [`internal/httpapi/links.go`](../internal/httpapi/links.go) 的 `redirect` 流程：
 
-1. 先读取 `cache.Get("link:" + code)`；未命中时查询数据库并写回 5 分钟缓存。
+1. 读取 `cache.Get("link:" + code)`；未命中时查询数据库并写回 5 分钟缓存。
 2. 短码不存在返回 404，不写访问记录。
 3. 短链停用或已过期返回 403，并记录访问。
-4. 通过 GeoIP、UA/Referer 规则和路由模式解析目标地址。
-5. 目标被规则拒绝时返回 403；否则使用 302 跳转。
-6. 无论成功还是规则拒绝，`recordAccess` 都记录状态、目标、IP、国家、UA、Referer 和时间。
+4. 获取请求国家（如已加载 GeoIP），先按优先级执行 GeoIP、UA、Referer 规则。任一 `deny` 规则命中或允许列表未命中时返回 403，不调用插件。
+5. 命中带合法静态 `target_url` 的最高优先级规则时直接 302 到该地址，并记录访问。
+6. 未命中覆盖规则时，使用 `balancer.SelectWithProbe` 从静态 URL / 插件目标中选择目标。插件目标在探测和最终跳转时调用插件解析，解析失败返回通用 503，不向访问者暴露上游错误。
+7. 目标被规则拒绝时返回 403；成功时使用 302 跳转，并记录状态码、IP、国家、UA、Referer、脱敏后的目标地址和时间。
 
-短码规则：
+目标校验：
 
-- 留空时自动生成 7 位随机短码。
-- 自定义短码仅允许 `[A-Za-z0-9_-]`，长度 2–64。
-- 目标地址仅允许 `http` 或 `https`，且必须有 Host。
+- 静态目标只允许 `http` / `https`，且必须有 Host。
+- 插件目标必须是已安装、已启用且对当前用户可用的插件；插件配置必须完整，目标参数必须符合 Manifest 的 `target_fields`。
+- 插件解析返回地址必须再次通过 `http` / `https`、有效 Host、无凭据校验；访问日志中的 query 值统一替换为 `***`，不保存签名原文。
+- `single` 恰好 1 个目标；`round_robin` / `failover` 至少 2 个目标；最多 20 个目标。
+- 自定义短码仅允许 `[A-Za-z0-9_-]`，长度 2–64；留空自动生成 7 位随机短码。
 
 ### 6.3 GeoIP、UA 与 Referer 规则
 
@@ -173,14 +212,15 @@ docs/                       开发文档和项目规范
 - `mode`: `allow` 或 `deny`（非 geo 规则）
 - `pattern`: UA/Referer 匹配内容；`/regex/` 形式按正则匹配，否则按大小写不敏感的包含匹配
 - `country_code`: ISO 国家代码（geo 规则）
-- `target_url`: 命中后可选覆盖目标地址
+- `target_url`: 命中后可选覆盖的静态目标地址
 - `priority`: 数字越大优先级越高，使用稳定降序排序
 
 匹配语义：
 
 - `deny` 规则命中立即返回 403。
 - 某一类型（UA 或 Referer）存在 `allow` 规则时，只有命中至少一条同类型 allow 规则的请求才允许继续；否则在遍历结束后返回 403。
-- 命中的规则若配置了合法的 `target_url`，会覆盖基础路由选择结果。
+- 命中的规则若配置了合法静态 `target_url`，最高优先级的一条覆盖基础路由选择结果。
+- 规则先于插件解析执行，被规则拒绝的请求不会调用插件或 OpenList。
 - GeoIP 使用 `CF-Connecting-IP`、`X-Real-IP`、`X-Forwarded-For` 优先于 `RemoteAddr` 获取客户端 IP。
 - 未加载 GeoIP 数据库时，geo 规则不会命中，但服务仍可正常运行。
 
@@ -190,49 +230,99 @@ docs/                       开发文档和项目规范
 
 常量与校验：
 
-- 最多 20 个目标，权重 1–1000，目标 URL 不可重复。
+- 最多 20 个目标，权重 1–1000，`single` 仅 1 个目标，`round_robin` / `failover` 至少 2 个。
+- 静态 URL 与插件目标可以混合；静态目标按 URL 去重，插件目标按 `plugin_id` + 规范化配置去重。
 - 探测间隔 1–3600 秒，默认 30 秒。
 - 最多配置 30 个正常状态码，范围 100–599；留空时默认 `200–399`。
 - `single`：恰好 1 个目标，不探测。
-- `round_robin`：至少 2 个目标，可选开启 `probe_enabled`。
-- `failover`：至少 2 个目标，始终启用探测，权重视为 1。
+- `round_robin`：可选开启 `probe_enabled` 存活探测。
+- `failover`：始终启用探测，权重视为 1；按目标顺序选择第一个健康目标。
 
 探测行为：
 
 - 先发 `HEAD`；网络错误或状态为 403/405/501 时，再发带 `Range: bytes=0-0` 的 `GET`。
-- 超时 2 秒，不跟随重定向。
-- 健康结果按“目标 URL + 排序后的状态码列表”缓存 `probe_interval_seconds`。
+- 单个探测请求超时 2 秒，不跟随重定向。
+- 探测插件目标时先调用插件解析（复用插件解析缓存和 singleflight），再探测解析得到的最终地址；因此探测不会每次重新登录 OpenList。
+- 健康结果按“短码 + 目标身份（静态 URL 或插件 ID + 配置摘要）+ 排序后的状态码列表”缓存 `probe_interval_seconds`。
 - 轮询时并发探测所有目标；只从健康目标中按权重选择，全部不健康时回退到原始加权轮询。
-- 主备模式选择第一个健康目标；全部不健康时回退到第一个目标。
+- 主备模式选择第一个健康目标；全部不健康时回退到第一个目标，并在最终插件解析失败时返回 503。
+- 目标权重、配置、探测状态码、插件配置/版本/启停变化后，相关短码或全局探测状态会重置。
 
 ### 6.5 缓存
 
 [`internal/cache/cache.go`](../internal/cache/cache.go) 提供：
 
-- `Get` / `Set` / `Delete` / `Clear` / `Status`
+- `Get` / `Set` / `SetTTL` / `Delete` / `DeletePrefix` / `Clear` / `Status`
 - 过期条目自动清理并计入统计
 - `Status` 返回 TTL、条目数、命中、未命中、写入、删除、过期、命中率及剩余时间列表
 - `Clear` 清空所有条目并重置统计
 
-应用侧：
+应用侧缓存键：
 
-- 主程序创建 5 分钟 TTL 缓存。
-- 短链创建、更新、删除、用户删除时，对应 `link:<code>` 缓存必须失效。
-- 短链更新/删除同时重置 `balancer.Resolver` 中对应短码的计数与健康状态。
+- `link:<code>`：短链记录的 5 分钟缓存。
+- `target:resolve:<plugin_id>:<plugin_version>:<config_revision>:<sha256>`：插件解析结果，TTL 由插件返回值决定，范围 0–3600 秒，默认 60 秒；仅成功且通过 URL 校验的结果进入缓存。
+- 解析缓存摘要包含目标配置；仅当插件声明 `request.read` 权限时，才把 `link_code`、`country_code`、`client_ip` 等请求上下文纳入摘要和插件输入。没有该权限的插件（包括 OpenList）跨访客复用缓存。
 
-### 6.6 操作审计、访问记录与统计
+缓存失效：
+
+- 短链创建/更新/删除、用户删除（带短链时）清理对应 `link:<code>`、balancer 状态和插件解析缓存。
+- 插件配置、升级、启停、删除、手动清缓存会关闭对应插件运行时（清空 token 等实例变量）并删除该插件的解析缓存。
+- 宿主的全局缓存清除同时清空短链缓存、插件解析缓存、插件运行时和 balancer 健康状态。
+- 插件运行时按 `plugin_id` 缓存，键包含版本、配置修订号和 WASM SHA-256，配置/升级后重新加载。
+
+### 6.6 插件宿主与生命周期
+
+实现位于 [`internal/plugin`](../internal/plugin)。
+
+Manifest 与插件包：
+
+- 当前 `manifest_version = 1`、`api_version = "1"`、`runtime = "wasm"`。
+- 插件 ID 为 3–64 位小写字母、数字、点、下划线或连字符；版本必须为 SemVer；入口必须是顶层 `.wasm` 文件名。
+- 目前唯一扩展点是必需的 `target.resolve`。
+- 支持权限：`http.request`、`secrets.read`、`kv.readwrite`、`request.read`。
+- 配置字段支持 `string`、`number`、`integer`、`boolean`、`select`，可带默认值、URI 格式、正则、上下限和选项；`secret` 仅允许用于配置字段中的字符串字段。
+- `secret_fields` 必须与标记 `secret: true` 的配置字段一致，并要求 `secrets.read`。
+- `http.request` 必须声明 `allowed_hosts` 或 `allowed_host_fields`；`allow_private_network_field` 必须指向布尔配置字段。
+- 每组字段最多 64 个，下拉选项最多 64 个，允许主机条目最多 64 个，扩展/权限最多各 16 个，描述最多 2000 字符，占位符最多 200 字符，正则最多 512 字符。
+- 资源限制：`timeout_ms` 100–10000（默认 2000）、`memory_mb` 16–256（默认 64）、`max_http_response_bytes` 64 KiB–8 MiB（默认 1 MiB）、`max_var_bytes` 16 KiB–4 MiB（默认 1 MiB）。
+- 插件包必须是 ZIP，最大 32 MiB、最多 32 个文件；不允许子目录、`..` 和重复文件；Manifest 最大 512 KiB，WASM 最大 24 MiB；入口必须以 `\x00asm` 开头；可选 `entrypoint_sha256` 必须与 WASM SHA-256 一致，宿主会计算并保存实际摘要。
+
+运行时与宿主能力：
+
+- 使用 Extism Go SDK/Wazero，开启 WASI，禁用插件日志输出。
+- 插件导出 `target_resolve` 和 `test_connection`，输入/输出为 JSON；`pdk.GetConfig` 读取 Manifest 声明的配置字段。
+- `secrets.read` 未授权时，宿主导出配置前删除所有密钥字段。
+- `request.read` 未授权时，宿主不传入请求上下文；授权时只提供 `link_code`、非空 `country_code`/`client_ip`。
+- `http.request` 由宿主函数 `shorturl_http` 提供：只支持 `GET`、`POST`、`HEAD`；请求体最多 256 KiB、请求头最多 32 个；禁止 `Host`、`Cookie`、`Proxy-Authorization`、连接相关头等；只允许 Manifest 声明的固定主机或配置字段给出的 origin。
+- 出站请求在连接前解析并校验目标 IP：默认拒绝 loopback、私网、CGNAT、组播、未指定地址和特殊用途地址；`allow_private_networks` 开启后允许受信的私网/loopback，但 `169.254.0.0/16`、`fe80::/10`、云元数据地址（含 `169.254.169.254`、`100.100.100.200`、`fd00:ec2::254`）始终拒绝；不跟随重定向、不转发 Cookie、不读取 `Set-Cookie`，限制响应体大小。
+- `kv.readwrite` 对应 Extism 插件实例变量（`pdk.GetVar` / `SetVar`），受 `max_var_bytes` 限制；当前只保存在运行时内存中，重启或清缓存后清空，不提供跨重启持久 KV。
+- 同一插件运行时的 WASM 调用通过互斥锁串行化；相同解析缓存键的并发未命中用 singleflight 合并。
+- 每次解析都会再次校验：插件启用、配置完整、目标参数符合 Schema、解析结果 URL 合法。失败时错误码映射为 `invalid`、`not_configured`、`disabled`、`unavailable` 等，公开跳转统一返回 503 通用文案。
+
+生命周期：
+
+1. 安装：校验 ZIP 与 Manifest，写入包目录，保存为禁用状态；重复 ID 返回 409。
+2. 配置：只保存非敏感字段与密钥；密钥字段留空保持原值，显式清除非必需密钥；保存后配置修订号递增并使缓存/运行时失效。
+3. 测试：调用 `test_connection`，记录测试时间、状态和脱敏后的步骤结果；可在请求体传入 `target_config` 以测试指定目标参数。
+4. 启用：要求配置完整、WASM 文件存在且能加载；成功后状态为 `ready`。启用前界面展示权限确认。
+5. 升级：校验同 ID 新包，保留仍存在的非敏感配置和密钥字段；若权限、主机限制、密钥字段或内网开关定义发生变化，升级后自动禁用，等待管理员重新确认。
+6. 停用/删除：停用关闭运行时并清理解析缓存；删除要求插件已禁用且未被任何短链引用，同时删除密钥记录和包目录。
+7. 手动清缓存：关闭该插件运行时、清空 token 等运行时变量，并删除该插件的解析缓存。
+
+### 6.7 操作审计、访问记录与统计
 
 - 写操作通过 `Server.audit` 记录 `user_id`、`action`、`resource_type`、`resource_id`、`ip`、`detail_json`。
+- 插件安装、升级、配置、启停、测试、清缓存、删除均记录操作者与资源 ID；配置变更只记录字段名，不记录值；测试只记录脱敏后的步骤结果。
 - 审计列表按 `id DESC` 返回最近 500 条，并在响应中补充当前用户名。
 - 前端显示规则：
   - 用户仍存在：显示用户名。
   - 用户已删除：显示 `已删除用户 #<id>`。
   - 无用户信息：显示“系统”。
-- 访问记录按 `id DESC` 返回最近 500 条。
+- 访问记录按 `id DESC` 返回最近 500 条；插件解析成功后写入脱敏目标（query 值替换为 `***`），插件解析失败写入 503 且不写目标地址。
 - 统计接口返回总访问量、按 IP 去重访客数、访问量最高的前 10 个短码。
 - 分页目前由前端完成；后端接口未实现 `page/page_size` 参数。
 
-### 6.7 用户删除的级联规则
+### 6.8 用户删除的级联规则
 
 删除用户时在一个 GORM 事务中：
 
@@ -243,9 +333,24 @@ docs/                       开发文档和项目规范
 5. 删除该用户的会话。
 6. 删除用户本身。
 
-事务成功后清理对应短链缓存和负载均衡状态。审计日志保留，用于追溯历史操作。
+事务成功后清理对应短链缓存和负载均衡状态；若删除了短链，同时清理插件解析缓存。审计日志保留，用于追溯历史操作。
 
-## 7. HTTP 接口清单
+## 7. 官方 OpenList 插件
+
+官方插件仓库：[lyimoexiao/shorturl-plugins](https://github.com/lyimoexiao/shorturl-plugins)。
+
+- 插件 ID：`official.openlist`，版本 `0.1.0`。
+- 插件模块使用 Go 1.24 与 `github.com/extism/go-pdk v1.1.3`，通过 `//go:wasmexport` 导出 `target_resolve` 和 `test_connection`。
+- 配置字段：`base_url`（必填 HTTP/HTTPS 地址，支持路径前缀）、`username`（必填）、`password`（必填 secret）、`request_timeout_ms`（100–3000，默认 2000）、`cache_ttl_seconds`（0–3600，默认 60）、`allow_private_networks`（默认 false）。
+- 目标字段：`path`（必填，以 `/` 开头，匹配 `^/.*`，最长 4096 字节，不允许 NUL/换行）。
+- 连接测试顺序：`GET /ping`（HTTP 200 且文本 `pong`）→ `POST /api/auth/login`（读取 `data.token`）→ 提供目标路径时 `GET /api/fs/get?path=...`（读取 `data.raw_url` 与 `data.is_dir`）。
+- 解析时调用 OpenList API 获取 `raw_url`，支持相对地址按配置基址（保留路径前缀）补全；拒绝目录、空地址、非 `http(s)` 地址和带凭据地址。
+- token 只保存在插件运行时变量 `openlist_bearer_token` 中；遇到 HTTP 401/403 或业务 code 401/403 时清除 token、重新登录并最多重试一次。
+- 只使用 `data.raw_url` 作为跳转候选，不直接返回 `/api/fs/get` 地址，不伪造下载地址。
+- 宿主日志、审计和测试结果会脱敏密码字段；访问记录对最终 URL 的 query 值统一脱敏。
+- 构建脚本 `plugins/openlist/scripts/build.sh` 先运行 `go test ./internal/openlist`，再以 `GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared` 生成 `plugin.wasm`；`package.sh` 生成 `dist/official.openlist-<version>.zip` 与 SHA-256 校验文件，发布产物不提交到 Git。
+
+## 8. HTTP 接口清单
 
 所有 `/api` 接口（除登录外）都需要有效会话、API Key 或 Bearer key。错误响应格式为 `{"error":"..."}`。
 
@@ -256,7 +361,7 @@ docs/                       开发文档和项目规范
 | `POST /api/auth/logout` | 已登录 | 注销当前会话 |
 | `GET /api/auth/me` | 已登录 | 当前用户 |
 | `GET /api/links` | 已登录 | 管理员全部，成员仅自己 |
-| `POST /api/links` | 已登录 | 新建短链 |
+| `POST /api/links` | 已登录 | 新建短链（静态/插件目标） |
 | `PUT /api/links/{id}` | 已登录 | 更新短链（含启停） |
 | `DELETE /api/links/{id}` | 已登录 | 删除短链 |
 | `GET /api/users` | 管理员 | 用户列表 |
@@ -274,14 +379,24 @@ docs/                       开发文档和项目规范
 | `GET /api/stats` | 已登录 | 管理员全部，成员仅自己短链 |
 | `GET /api/settings` | 管理员 | 保留策略和会话时长 |
 | `PUT /api/settings` | 管理员 | 更新保留策略和会话时长 |
-| `GET /api/cache` | 管理员 | 缓存状态和明细 |
-| `DELETE /api/cache` | 管理员 | 清除全部缓存 |
+| `GET /api/cache` | 管理员 | 缓存状态和明细（含插件解析键） |
+| `DELETE /api/cache` | 管理员 | 清除全部缓存、插件运行时和探测状态 |
+| `GET /api/plugins/available` | 已登录 | 已启用且当前用户可用的插件目标 Schema |
+| `GET /api/plugins` | 管理员 | 已安装插件、配置状态、密钥配置状态和权限 |
+| `POST /api/plugins/install` | 管理员 | 上传插件 ZIP（multipart 字段 `package`） |
+| `POST /api/plugins/{id}/upgrade` | 管理员 | 上传升级包（multipart 字段 `package`） |
+| `PUT /api/plugins/{id}/config` | 管理员 | 保存配置、`member_usable`、`clear_secret_fields` |
+| `POST /api/plugins/{id}/enable` | 管理员 | 校验配置并加载运行时后启用 |
+| `POST /api/plugins/{id}/disable` | 管理员 | 停用并清理运行时/解析缓存 |
+| `POST /api/plugins/{id}/test` | 管理员 | 运行 `test_connection`，可带 `target_config` |
+| `POST /api/plugins/{id}/cache/clear` | 管理员 | 清除该插件运行时和解析缓存 |
+| `DELETE /api/plugins/{id}` | 管理员 | 仅允许删除已禁用且无短链引用的插件 |
 | `GET /admin/*` | 公开静态资源 | 管理后台 SPA |
 | `GET /{code}` | 公开 | 短链跳转 |
 
-## 8. 前端架构
+## 9. 前端架构
 
-### 8.1 路由
+### 9.1 路由
 
 路由定义见 [`web/src/router/index.ts`](../web/src/router/index.ts)，history base 为 `/admin/`。
 
@@ -294,24 +409,25 @@ docs/                       开发文档和项目规范
 | `/access` | `access` | `LogsView` (`kind=access`) | 需登录 |
 | `/sessions` | `sessions` | `SessionsView` | 需登录 |
 | `/users` | `users` | `UsersView` | 管理员 |
+| `/plugins` | `plugins` | `PluginsView` | 管理员 |
 | `/audit` | `audit` | `LogsView` (`kind=audit`) | 管理员 |
 | `/cache` | `cache` | `CacheView` | 管理员 |
 | `/settings` | `settings` | `SettingsView` | 管理员 |
 
 所有页面组件使用动态 `import()` 懒加载。守卫会先恢复会话，再根据 `requiresAuth`、`admin` 和当前用户角色重定向。
 
-### 8.2 布局与导航
+### 9.2 布局与导航
 
 [`web/src/components/AdminLayout.vue`](../web/src/components/AdminLayout.vue) 负责：
 
 - 固定左侧 Sider，宽度 232px（1200px 以下为 200px）。
-- 品牌区、`el-menu` 导航、底部用户区。
+- 品牌区、`el-menu` 导航（管理员额外显示用户、插件、审计、缓存、设置）、底部用户区。
 - 底部用户下拉提供退出登录；右侧放主题切换圆形 `el-button`，带 Tooltip 和 `aria-label`。
 - 主内容区 `.admin-main` 内先渲染 `.page-heading` 标题，再渲染 `RouterView`。
 
 没有顶部 Header。页面标题由 `menuTitle` 映射到当前路由。
 
-### 8.3 Pinia stores
+### 9.3 Pinia stores
 
 | Store | 文件 | 职责 |
 | --- | --- | --- |
@@ -327,33 +443,37 @@ docs/                       开发文档和项目规范
 - 切换时更新根节点 `dark` class 和 `color-scheme`。
 - [`DashboardView.vue`](../web/src/components/DashboardView.vue) 从 `--el-*` CSS 变量读取图表颜色，主题切换后重绘 ECharts。
 
-### 8.4 主要页面组件
+### 9.4 主要页面组件
 
 | 组件 | 职责 |
 | --- | --- |
 | `LoginView.vue` | Element Plus 登录卡片、表单校验、右上角主题切换 |
 | `DashboardView.vue` | 统计卡片、热门短链 ECharts、最近短链表格 |
-| `LinksView.vue` | 短链列表、开关启停、分页、打开新建/编辑抽屉 |
-| `LinkFormDialog.vue` | 右侧 `el-drawer`，编辑路由模式、目标、探测、规则、过期时间 |
+| `LinksView.vue` | 短链列表、开关启停、分页、目标摘要、打开新建/编辑抽屉 |
+| `LinkFormDialog.vue` | 右侧 `el-drawer`，编辑路由模式、静态/插件目标、探测、规则、过期时间 |
+| `PluginFieldControl.vue` | 根据插件 Schema 映射 Element Plus 输入控件 |
+| `PluginsView.vue` | 插件列表、安装/升级、配置 Drawer、测试、启停、清缓存、删除 |
 | `RuleEditor.vue` | GeoIP / UA / Referer 可视化规则编辑器 |
 | `ApiKeysView.vue` | API Key 列表、创建弹窗、一次性展示、撤销与删除 |
 | `LogsView.vue` | 访问记录与操作审计共用视图；序号、分页、审计详情弹窗 |
 | `SessionsView.vue` | 查看有效会话和强制注销 |
 | `UsersView.vue` | 用户列表、新增/编辑弹窗、修改密码、删除 |
-| `CacheView.vue` | 缓存指标、条目表、刷新与清除 |
+| `CacheView.vue` | 缓存指标、短链/插件解析条目表、刷新与清除 |
 | `SettingsView.vue` | 保留策略和会话时长配置 |
 | `TablePagination.vue` | 统一 `el-pagination` 封装 |
 
-### 8.5 短链表单与规则编辑
+### 9.5 短链表单与目标编辑
 
 [`LinkFormDialog.vue`](../web/src/components/LinkFormDialog.vue) 使用 `el-drawer`：
 
 - `direction="rtl"`、宽度 `760px`、关闭前不点击遮罩关闭。
-- `el-form` + `:rules` 校验路由模式、探测间隔、目标 URL。
+- `el-form` + `:rules` 校验路由模式、探测间隔、目标 URL/插件选择及动态目标字段。
 - 单目标 / 负载均衡 / 主备探测使用 `el-radio-group` + `el-radio-button`。
-- 多目标通过 `el-row` / `el-col` 可视化编辑 URL 与权重，支持上移、下移、添加和删除。
+- 每条目标通过 `el-select` 选择“静态 URL”或“插件目标”；插件目标从 `/api/plugins/available` 加载已启用插件，并按 `target_fields` 自动生成 Element Plus 控件。
+- 多目标通过 `el-row` / `el-col` 可视化编辑 URL、插件、权重，支持上移、下移、添加和删除。
 - 负载均衡模式显示“存活探测” `el-switch`；主备模式总是显示探测参数。
 - 正常状态码使用 `el-select` 多选、`filterable`、`allow-create`，最终转为去重排序整数。
+- 插件目标配置禁止手写 JSON，字段默认值、必填、URI、正则、数值上下限由 `pluginFields.ts` 统一生成与校验。
 
 [`RuleEditor.vue`](../web/src/components/RuleEditor.vue) 不使用 JSON 文本域：
 
@@ -362,7 +482,19 @@ docs/                       开发文档和项目规范
 - 规则类型、匹配动作、优先级、国家、匹配内容全部使用 Element Plus 表单控件。
 - 支持调整顺序和删除，请求时再序列化为 `rules`。
 
-### 8.6 构建与分包
+### 9.6 插件管理页
+
+[`PluginsView.vue`](../web/src/components/PluginsView.vue) 遵循统一 Element Plus 规范：
+
+- `el-table` + `TablePagination` + `v-loading` + `el-empty`，操作列固定右侧。
+- 启用状态使用 `el-switch`；启用前通过 `ElMessageBox.confirm` 展示权限清单。
+- 安装与升级使用 `el-dialog` + `el-upload` 上传 ZIP。
+- 配置使用右侧 `el-drawer`，根据 `config_fields` 由 `PluginFieldControl` 生成 `el-form`；密钥字段只显示“已配置/未配置”，留空保持原值，已配置的非必需密钥可勾选清除。
+- 测试结果使用 `el-dialog`，展示 `test_connection` 返回的步骤表格；当前页面默认测试 ping/登录，测试 API 支持携带 `target_config` 以测试目标路径。
+- 删除、清缓存使用 `ElMessageBox.confirm`；已启用插件不能直接删除，服务端同时校验短链引用。
+- 所有错误提示使用 `ElMessage`，不使用手写 JSON 配置或 JSON 表格单元格。
+
+### 9.7 构建与分包
 
 [`web/vite.config.ts`](../web/vite.config.ts)：
 
@@ -371,9 +503,9 @@ docs/                       开发文档和项目规范
 - 不要把 Element Plus、ECharts、Vue 家族重新合并进单个巨大 chunk。
 - 不要提交 `web/dist`。
 
-## 9. 本地开发与验证
+## 10. 本地开发与验证
 
-### 9.1 运行
+### 10.1 运行
 
 ```bash
 cd web
@@ -389,7 +521,16 @@ go run ./cmd/server
 
 注意：当前 `vite.config.ts` 同时把 `/admin` 代理到了 `8080`。在已经存在 `web/dist` 时，访问 `http://localhost:5173/admin/` 会返回 Go 提供的构建产物，而不是 Vite 的实时源码页面。验证前端改动时请先重新执行 `npm run build`，不要误以为 HMR 已更新页面；如果要调试 Vite 源码页面，应先确认请求实际命中哪一侧。
 
-### 9.2 静态检查与构建
+官方 OpenList 插件在独立仓库构建：
+
+```bash
+git clone https://github.com/lyimoexiao/shorturl-plugins.git
+cd shorturl-plugins/plugins/openlist
+./scripts/build.sh
+./scripts/package.sh
+```
+
+### 10.2 静态检查与测试
 
 ```bash
 cd web
@@ -403,23 +544,28 @@ npm run build
 gofmt -w cmd/server internal
 go vet ./...
 go test ./...
+go test -race ./...
 ```
 
-### 9.3 浏览器验证清单
+当前主仓库已覆盖插件 Manifest/包校验、密钥加密、URL 校验、出站安全、插件生命周期、缓存 TTL/前缀删除、负载均衡/插件探测和规则匹配的单元测试；OpenList 插件仓库包含 OpenList 逻辑单测。涉及插件运行时、HTTP、探测或缓存的改动还应结合官方插件 ZIP 做端到端验证。
+
+### 10.3 浏览器验证清单
 
 涉及管理后台的改动至少验证：
 
 1. 登录页使用 Element Plus 表单，中文文案生效，主题切换可用。
 2. 登录后固定左侧栏、主内容标题和导航高亮正确。
-3. 新增/编辑短链打开右侧抽屉，规则和目标可增删改，保存后列表刷新。
-4. 短链开关切换成功并持久化。
-5. 列表分页、空状态、操作列和 `el-dialog` 弹窗正常。
-6. 操作审计显示操作用户，序号倒序，“查看详情”打开详情弹窗。
-7. API Key 撤销后出现删除操作，未撤销时不能删除。
-8. 亮色和暗色下页面背景、卡片、表格、表单、抽屉、图表、侧栏均有足够对比度。
-9. 1200px 以下侧栏缩窄且主内容不被遮挡。
+3. 新增/编辑短链打开右侧抽屉，静态/插件目标、规则可增删改，保存后列表刷新。
+4. 插件管理页安装/升级弹窗、配置 Drawer、密钥不回显、测试弹窗、启停确认和删除保护正常。
+5. 短链开关切换成功并持久化。
+6. 列表分页、空状态、操作列和 `el-dialog` 弹窗正常。
+7. 操作审计显示操作用户，序号倒序，“查看详情”打开详情弹窗。
+8. API Key 撤销后出现删除操作，未撤销时不能删除。
+9. 缓存页区分短链缓存与插件解析缓存，清除缓存确认与反馈正常。
+10. 亮色和暗色下页面背景、卡片、表格、表单、抽屉、图表、侧栏均有足够对比度。
+11. 1200px 以下侧栏缩窄且主内容不被遮挡。
 
-### 9.4 测试数据
+### 10.4 测试数据
 
 - 不要使用或修改开发者的真实 `data/shorturl.db` 做破坏性测试。
 - 后端验证使用临时目录：
@@ -428,12 +574,10 @@ go test ./...
 DATA_DIR=$(mktemp -d) go run ./cmd/server
 ```
 
-- 测试完成后清理临时目录和临时浏览器配置。
-- 不要在文档、日志或提交中写入真实密码、会话 Cookie 或原始 API Key。
+- 插件端到端测试可使用本地假 OpenList 服务；不要把真实 OpenList 凭据、会话 Cookie、API Key 或签名下载地址写入测试快照、日志或提交。
+- 测试完成后清理临时目录、临时插件运行进程和临时浏览器配置。
 
-当前仓库尚未建立完整的自动化测试套件。修改探测、规则匹配、权限、缓存、删除级联等高风险逻辑时，应在对应 package 新增 `_test.go`，使用 `httptest` 和临时 SQLite，不访问真实网络或真实数据目录。
-
-## 10. 修改不同类型功能时的检查点
+## 11. 修改不同类型功能时的检查点
 
 ### 新增后端接口
 
@@ -441,7 +585,7 @@ DATA_DIR=$(mktemp -d) go run ./cmd/server
 2. 在 `internal/httpapi` 实现处理器并注册到 `Routes()`。
 3. 校验输入并返回统一 JSON 错误。
 4. 写操作记录审计。
-5. 涉及短链时同步失效缓存并重置 balancer 状态。
+5. 涉及短链时同步失效缓存、重置 balancer 状态并清理相关插件解析缓存。
 6. 更新 API 文档与前端的 `web/src/api.ts` 类型。
 
 ### 新增短链规则或路由能力
@@ -449,15 +593,24 @@ DATA_DIR=$(mktemp -d) go run ./cmd/server
 1. 更新 `internal/model`、`internal/httpapi/targets.go` 或 `links.go`。
 2. 同步 `LinkFormDialog.vue` / `RuleEditor.vue` 的可视化编辑与校验。
 3. 兼容历史 `rules_json` / `targets_json` 数据。
-4. 更新 README 规则示例与本文对应章节。
+4. 更新 README、规则示例与本文对应章节。
 5. 为边界条件补充测试。
+
+### 新增插件能力或扩展点
+
+1. 明确 ABI、Manifest 字段、权限、资源限制和兼容策略。
+2. 宿主能力只通过 `internal/plugin` 暴露；不要把 OpenList 或其他插件逻辑写进 HTTP 处理器。
+3. 密钥字段必须加密保存、不可回显、不可进入日志/审计/访问记录；出站请求必须经过 SSRF 和域名白名单校验。
+4. 配置与目标字段继续使用 Schema 驱动前端表单，禁止手写 JSON。
+5. 插件变更必须清理运行时、解析缓存、balancer 状态并写入审计。
+6. 同步更新 [插件生态说明](plugin-roadmap.md)、本文和 README。
 
 ### 新增管理页面
 
 1. 在 `web/src/components` 创建页面组件。
 2. 在 `web/src/router` 懒加载注册路由，并标注权限。
 3. 在 `AdminLayout.vue` 的菜单和 `menuTitle` 增加入口（管理员页面放在 `isAdmin` 分支）。
-4. 复用现有 `el-card`、`el-table`、`TablePagination`、`el-dialog` 模式。
+4. 复用现有 `el-card`、`el-table`、`TablePagination`、`el-dialog`、`el-drawer` 模式。
 5. 检查亮暗主题和中文 locale。
 6. 更新本文页面列表。
 
@@ -468,10 +621,17 @@ DATA_DIR=$(mktemp -d) go run ./cmd/server
 3. 优先复用 `--el-*` 变量和已建立的 `.page-container`、`.page-heading`、`.card-header` 等结构。
 4. 在浏览器中实际打开亮色、暗色和对应交互后再提交。
 
-## 11. 当前实现边界
+## 12. 当前实现边界
 
 - 单实例 SQLite，不是多节点共享数据库。
-- 缓存、轮询计数和探测健康状态均为进程内状态，重启丢失。
+- 缓存、轮询计数、插件运行时、插件实例变量和探测健康状态均为进程内状态，重启后丢失。
+- 插件解析失败目前不写负缓存，也没有实例级熔断或半开探测；`failover` 全部目标不健康时按设计回退到第一个目标，该目标解析失败仍返回 503。
+- 规则的 `target_url` 覆盖仅支持静态 URL，暂不支持引用多目标中的某个插件目标 ID。
+- 当前 ABI 只支持 `target.resolve`（以及用于管理的 `test_connection` 导出）；`link.validate`、`rule.evaluate`、`route.select`、`probe.check`、`access.observe` 等扩展点尚未实现。
+- 当前 `kv.readwrite` 使用 Extism 运行时变量，不提供跨重启持久化 KV。
+- 尚未实现插件签名校验、插件市场、自动更新、Go SDK、第三方插件开发者工具或 SQLite Outbox/Webhook。
+- OpenList 插件当前不支持 `/@s` 分享路径、受保护路径密码或 `forward_client_ip`；不含人工 OTP 的交互式 2FA 流程。
+- 插件密钥加密主密钥暂不支持在线轮换；更换 `SHORTURL_SECRET_KEY` 或 `secret.key` 会使既有密文无法解密，需要重新录入密钥。
 - 日志接口固定返回最近 500 条，分页在前端完成。
 - GeoIP 是可选的；没有 `.mmdb` 文件时，地域规则不会匹配。
 - 管理后台目前为简体中文界面，Element Plus 使用 `zhCn` locale。

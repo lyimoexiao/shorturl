@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"shorturl/internal/model"
+	"shorturl/internal/plugin"
 )
 
 type linkRequest struct {
@@ -48,7 +49,7 @@ func (s *Server) createLink(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &input) {
 		return
 	}
-	targets, destinationURL, routingMode, probeSeconds, message := prepareLinkTargets(input)
+	targets, destinationURL, routingMode, probeSeconds, message := s.prepareLinkTargets(input, isAdmin(current))
 	if message != "" {
 		writeError(w, http.StatusBadRequest, message)
 		return
@@ -95,6 +96,8 @@ func (s *Server) createLink(w http.ResponseWriter, r *http.Request) {
 		"destination_url":    link.DestinationURL,
 		"routing_mode":       link.RoutingMode,
 		"target_count":       len(targets),
+		"target_types":       targetTypes(targets),
+		"plugin_ids":         targetPluginIDs(targets),
 		"probe_enabled":      probeEnabled,
 		"probe_status_codes": statusCodes,
 	})
@@ -112,7 +115,7 @@ func (s *Server) updateLink(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &input) {
 		return
 	}
-	targets, destinationURL, routingMode, probeSeconds, message := prepareLinkTargets(input)
+	targets, destinationURL, routingMode, probeSeconds, message := s.prepareLinkTargets(input, isAdmin(current))
 	if message != "" {
 		writeError(w, http.StatusBadRequest, message)
 		return
@@ -164,6 +167,9 @@ func (s *Server) updateLink(w http.ResponseWriter, r *http.Request) {
 	s.cache.Delete("link:" + link.Code)
 	s.resolver.Reset(oldCode)
 	s.resolver.Reset(link.Code)
+	if s.plugins != nil {
+		s.plugins.ClearResolveCache()
+	}
 	s.audit(&current.ID, "update", "link", strconv.FormatUint(id, 10), clientIP(r), nil)
 	writeJSON(w, http.StatusOK, toLinkResponse(link, s.config.ServerURL))
 }
@@ -186,6 +192,9 @@ func (s *Server) deleteLink(w http.ResponseWriter, r *http.Request) {
 	}
 	s.cache.Delete("link:" + link.Code)
 	s.resolver.Reset(link.Code)
+	if s.plugins != nil {
+		s.plugins.ClearResolveCache()
+	}
 	s.audit(&current.ID, "delete", "link", id, clientIP(r), nil)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
@@ -204,44 +213,72 @@ func (s *Server) redirect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !link.Active || (link.ExpiresAt != nil && link.ExpiresAt.Before(time.Now())) {
-		country := ""
-		if s.geo != nil {
-			country = s.geo.Country(clientIP(r))
-		}
+		country := s.requestCountry(r)
 		s.recordAccess(link, r, http.StatusForbidden, "", country)
 		http.Error(w, "link is unavailable", http.StatusForbidden)
 		return
 	}
 
-	target, allowed, country := s.resolveTarget(link, r)
-	status := http.StatusFound
+	country := s.requestCountry(r)
+	ruleTarget, allowed := evaluateRules(link, r, country)
 	if !allowed {
-		status = http.StatusForbidden
-		target = ""
-	}
-	s.recordAccess(link, r, status, target, country)
-	if target == "" {
-		http.Error(w, "link is unavailable", status)
+		s.recordAccess(link, r, http.StatusForbidden, "", country)
+		http.Error(w, "link is unavailable", http.StatusForbidden)
 		return
 	}
-	http.Redirect(w, r, target, status)
+	if ruleTarget != "" {
+		s.recordAccess(link, r, http.StatusFound, ruleTarget, country)
+		http.Redirect(w, r, ruleTarget, http.StatusFound)
+		return
+	}
+
+	ip := clientIP(r)
+	selected, err := s.selectBaseTarget(r.Context(), link, country, ip)
+	if err != nil {
+		s.recordAccess(link, r, http.StatusServiceUnavailable, "", country)
+		http.Error(w, "link is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	s.redirectToSelectedTarget(w, r, link, selected, country, ip)
 }
 
-func (s *Server) resolveTarget(link model.Link, r *http.Request) (string, bool, string) {
+func (s *Server) redirectToSelectedTarget(w http.ResponseWriter, r *http.Request, link model.Link, selected model.RedirectTarget, country, ip string) {
+	targetURL := selected.URL
+	loggedTarget := targetURL
+	if selected.Type == "plugin" {
+		resolution, err := s.resolvePluginTarget(r.Context(), selected, link, country, ip)
+		if err != nil {
+			s.recordAccess(link, r, http.StatusServiceUnavailable, "", country)
+			http.Error(w, "link is unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		targetURL = resolution.TargetURL
+		loggedTarget = plugin.SanitizeURLForLog(targetURL)
+	}
+	if targetURL == "" {
+		s.recordAccess(link, r, http.StatusServiceUnavailable, "", country)
+		http.Error(w, "link is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	s.recordAccess(link, r, http.StatusFound, loggedTarget, country)
+	http.Redirect(w, r, targetURL, http.StatusFound)
+}
+
+func (s *Server) requestCountry(r *http.Request) string {
+	if s.geo == nil {
+		return ""
+	}
+	return s.geo.Country(clientIP(r))
+}
+
+func evaluateRules(link model.Link, r *http.Request, country string) (string, bool) {
 	rules := parseRules(link.RulesJSON)
 	sort.SliceStable(rules, func(i, j int) bool { return rules[i].Priority > rules[j].Priority })
-	country := ""
-	if s.geo != nil {
-		country = s.geo.Country(clientIP(r))
-	}
-	target := s.baseTarget(link)
-	if target == "" {
-		target = link.DestinationURL
-	}
 	ua := r.UserAgent()
 	referrer := r.Referer()
 	uaHasAllow, uaAllowed := false, false
 	refHasAllow, refAllowed := false, false
+	override := ""
 
 	for _, rule := range rules {
 		ruleType := strings.ToLower(rule.Type)
@@ -264,10 +301,10 @@ func (s *Server) resolveTarget(link model.Link, r *http.Request) (string, bool, 
 			continue
 		}
 		if ruleType == "ua" && strings.EqualFold(rule.Mode, "deny") {
-			return "", false, country
+			return "", false
 		}
 		if ruleType == "ref" && strings.EqualFold(rule.Mode, "deny") {
-			return "", false, country
+			return "", false
 		}
 		if ruleType == "ua" && strings.EqualFold(rule.Mode, "allow") {
 			uaAllowed = true
@@ -275,17 +312,17 @@ func (s *Server) resolveTarget(link model.Link, r *http.Request) (string, bool, 
 		if ruleType == "ref" && strings.EqualFold(rule.Mode, "allow") {
 			refAllowed = true
 		}
-		if rule.TargetURL != "" && validURL(rule.TargetURL) {
-			target = rule.TargetURL
+		if override == "" && rule.TargetURL != "" && validURL(rule.TargetURL) {
+			override = rule.TargetURL
 		}
 	}
 	if uaHasAllow && !uaAllowed {
-		return "", false, country
+		return "", false
 	}
 	if refHasAllow && !refAllowed {
-		return "", false, country
+		return "", false
 	}
-	return target, true, country
+	return override, true
 }
 
 func (s *Server) recordAccess(link model.Link, r *http.Request, status int, target, country string) {

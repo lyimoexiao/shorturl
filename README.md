@@ -1,17 +1,22 @@
 # ShortURL
 
-ShortURL 是一个基于 Go 和 Vue 3 的短链管理系统，默认使用 SQLite 和进程内 TTL 缓存。
+ShortURL 是一个基于 Go 和 Vue 3 的短链管理系统，默认使用 SQLite 和进程内 TTL 缓存，并支持受控 WASM 插件作为动态跳转目标。
 
 ## 功能
 
 - 支持随机短码和自定义短码
-- 支持多目标加权轮询负载均衡和主备健康探测切换
+- 支持静态 URL、插件目标及两者混合的多目标分发
+- 支持加权轮询负载均衡、可选的负载均衡存活探测和主备健康探测切换
+- 支持配置探测正常状态码；插件目标探测会先解析直链再复用统一探测逻辑
 - 支持按国家 GeoIP 选择目标地址
 - 支持 UA 和 Referer 的 allow、deny 规则
 - 支持多用户、管理员和成员角色
 - 支持 Cookie 会话和 API Key 认证
 - 支持查看已登录会话和强制注销
-- 支持查看内存缓存命中状态并手动清除缓存
+- 支持查看缓存命中状态并清除短链缓存、插件解析缓存和探测状态
+- 支持受控 WASM 插件安装、升级、配置、测试、启停、缓存清理和卸载
+- 插件密码等项目使用 AES-256-GCM 加密保存，管理接口不回显密钥
+- 首个官方插件 OpenList 支持将文件路径解析为下载直链
 - 支持亮色 / 暗色主题切换并保存偏好
 - 支持操作审计、访问记录和基础统计
 - 支持访问记录、审计日志和登录会话的保留时间配置
@@ -27,7 +32,8 @@ internal/config         环境配置
 internal/geo            GeoIP 查询
 internal/httpapi        HTTP 路由和处理器
 internal/model          GORM 数据模型
-internal/store           SQLite、迁移和清理任务
+internal/plugin         插件 Manifest、包校验、密钥加密、宿主能力、WASM 运行时与生命周期
+internal/store          SQLite、迁移和清理任务
 web/src/components      Element Plus 页面组件
 web/src/router          Vue Router 路由与权限守卫
 web/src/stores          Pinia 状态层
@@ -40,9 +46,32 @@ AGENTS.md               Coding Agent 开发入口
 - [AGENTS.md](AGENTS.md)：Agent 必读入口与工作流程
 - [开发文档](docs/development.md)：架构、数据模型、运行流程与当前边界
 - [项目规范](docs/code-standards.md)：Element Plus、界面交互、分包、Git 与验证规范
-- [插件生态规划](docs/plugin-roadmap.md)：动态插件目标、插件宿主与 OpenList 首个官方插件规划（尚未实现）
+- [插件生态说明](docs/plugin-roadmap.md)：当前插件 ABI、宿主能力、OpenList 插件与后续路线
 
-插件生态仍在规划中，规划覆盖动态跳转目标、版本化插件契约、权限与密钥隔离，以及基于 OpenList HTTP API 解析下载直链的首个官方插件。官方插件仓库已创建：[lyimoexiao/shorturl-plugins](https://github.com/lyimoexiao/shorturl-plugins)。
+官方插件仓库：[lyimoexiao/shorturl-plugins](https://github.com/lyimoexiao/shorturl-plugins)，首个官方插件为 OpenList 动态下载直链插件（`official.openlist`）。
+
+## 插件目标与 OpenList
+
+插件运行在 Extism WASM 沙箱中，当前 ABI 为 `api_version = "1"`，同步目标解析导出 `target_resolve`，连接测试导出 `test_connection`。插件通过宿主提供的 `shorturl_http` 能力访问 Manifest 声明的受控域名，不直接获得数据库、文件系统、进程环境变量或浏览器 Cookie。
+
+OpenList 插件由 `shorturl-plugins` 仓库构建：
+
+```bash
+git clone https://github.com/lyimoexiao/shorturl-plugins.git
+cd shorturl-plugins/plugins/openlist
+./scripts/package.sh
+```
+
+生成 `dist/official.openlist-<version>.zip` 后，在管理后台 `/admin/plugins` 上传安装，然后：
+
+1. 在“插件管理”中配置 OpenList 地址、服务账号、密码、请求超时和解析缓存 TTL。
+2. 若 OpenList 部署在本机或受信内网，显式开启“允许访问内网地址”；云元数据与 link-local 地址始终被拒绝。
+3. 运行连接测试并启用插件；默认仅管理员可使用，可按插件开启“成员可用”。
+4. 在短链右侧 Drawer 中将目标类型切换为“插件目标”，选择 `official.openlist` 并填写以 `/` 开头的文件路径。
+
+访问短链时，ShortURL 先执行启停、过期、GeoIP、UA 和 Referer 规则，再解析插件目标，把 OpenList `data.raw_url` 经协议和主机校验后作为 302 跳转地址。访问记录只保存脱敏后的目标地址（query 值替换为 `***`），不记录 OpenList 密码、token 或签名原文；上游失败时访问者只收到通用 `503`。
+
+插件密钥由宿主加密保存。主密钥优先读取 `SHORTURL_SECRET_KEY`（32 字节，支持十六进制或 Base64），未配置时首次启动在 `DATA_DIR/secret.key` 生成 32 字节随机密钥（文件权限 `0600`）。备份或迁移数据目录时需同时保留该密钥，否则已保存的插件密码无法解密。
 
 ## 开发运行
 
@@ -74,21 +103,25 @@ cd ..
 go run ./cmd/server
 ```
 
-构建后的前端由 Go 服务从 `/admin/` 提供，短链地址使用 `/{code}`。
+构建后的前端由 Go 服务从 `/admin/` 提供，短链地址使用 `/{code}`。插件包通过管理后台“插件管理”上传，存放于 `PLUGIN_DIR`。
 
 ## 环境变量
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `LISTEN_ADDR` | `:8080` | Go 服务监听地址 |
-| `DATA_DIR` | `./data` | SQLite 和 GeoIP 文件目录 |
+| `DATA_DIR` | `./data` | SQLite、默认插件目录和自动密钥文件目录 |
 | `SERVER_URL` | `http://localhost:8080` | 生成短链时使用的外部地址 |
 | `ADMIN_USERNAME` | `admin` | 首次启动创建的管理员用户名 |
 | `ADMIN_PASSWORD` | 内置初始值 | 首次启动创建的管理员密码 |
 | `GEOIP_DB` | `DATA_DIR/GeoLite2-Country.mmdb` | MaxMind 国家数据库路径 |
+| `PLUGIN_DIR` | `DATA_DIR/plugins` | 已安装插件包存放目录 |
+| `SHORTURL_SECRET_KEY` | 空（使用 `DATA_DIR/secret.key`） | 插件密钥加密主密钥，32 字节十六进制或 Base64 |
 | `SESSION_TTL_HOURS` | `24` | 登录会话默认时长 |
 | `ACCESS_RETENTION_DAYS` | `90` | 访问记录默认保留天数 |
 | `AUDIT_RETENTION_DAYS` | `365` | 审计日志默认保留天数 |
+
+主仓库 Go 模块基线为 Go 1.23。官方 OpenList 插件使用 Go 1.24 构建 WASM，以便使用 `//go:wasmexport` 导出 Extism 入口；构建插件需要 Go 1.24 或更高版本。
 
 ## 规则示例
 
@@ -117,7 +150,7 @@ go run ./cmd/server
 ]
 ```
 
-规则按 `priority` 从高到低处理。正则模式可以写成 `/pattern/`，普通模式按大小写不敏感的包含关系匹配。
+规则按 `priority` 从高到低处理。正则模式可以写成 `/pattern/`，普通模式按大小写不敏感的包含关系匹配。规则中的 `target_url` 覆盖值为静态 `http` / `https` 地址；规则拒绝判断先于插件目标解析执行。
 
 ## 多目标分发
 
@@ -127,14 +160,23 @@ go run ./cmd/server
 - `round_robin`：按 `weight` 加权轮询多个目标；设置 `probe_enabled: true` 后开启存活探测，仅向健康目标分发，全部异常时回退到正常轮询
 - `failover`：按目标顺序做 HTTP 健康探测，优先使用第一个可用目标；探测默认开启
 
-负载均衡存活探测和主备探测均使用 `probe_interval_seconds` 控制探测间隔，使用 `probe_status_codes` 配置正常状态码（留空默认 200-399）。
+静态目标与插件目标可以混合使用。负载均衡存活探测和主备探测均使用 `probe_interval_seconds` 控制探测间隔，使用 `probe_status_codes` 配置正常状态码（留空默认 200-399）。探测插件目标时先通过解析缓存取得最终 URL，再复用 `HEAD` / 带 `Range` 的 `GET` 探测流程。
 
 `targets` 示例：
 
 ```json
 [
-  { "url": "https://primary.example.com", "weight": 2 },
-  { "url": "https://backup.example.com", "weight": 1 }
+  {
+    "type": "plugin",
+    "plugin_id": "official.openlist",
+    "config": { "path": "/downloads/demo.zip" },
+    "weight": 1
+  },
+  {
+    "type": "url",
+    "url": "https://backup.example.com/downloads/demo.zip",
+    "weight": 1
+  }
 ]
 ```
 
@@ -166,6 +208,21 @@ go run ./cmd/server
 - `PUT /api/settings`
 - `GET /api/cache`
 - `DELETE /api/cache`
+- `GET /api/plugins/available`
+- `GET /api/plugins`
+- `POST /api/plugins/install`（`multipart/form-data`，字段名 `package`）
+- `POST /api/plugins/{id}/upgrade`（`multipart/form-data`，字段名 `package`）
+- `PUT /api/plugins/{id}/config`
+- `POST /api/plugins/{id}/enable`
+- `POST /api/plugins/{id}/disable`
+- `POST /api/plugins/{id}/test`
+- `POST /api/plugins/{id}/cache/clear`
+- `DELETE /api/plugins/{id}`
 
 API Key 可以通过 `X-API-Key` 或 `Authorization: Bearer <key>` 传递。
 API Key 需先撤销再删除，未撤销的密钥调用删除接口会被拒绝。
+插件管理接口（安装、升级、配置、启停、测试、清缓存、删除）仅管理员可用；`/api/plugins/available` 对已登录用户返回已启用且对其可用的插件目标 Schema。插件必须禁用且不再被短链引用后才能删除。
+
+## 许可证
+
+本项目采用 MIT 许可证，见 [LICENSE](LICENSE)。

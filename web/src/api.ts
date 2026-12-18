@@ -22,7 +22,10 @@ export interface Rule {
 export type RoutingMode = 'single' | 'round_robin' | 'failover'
 
 export interface RedirectTarget {
-  url: string
+  type?: 'url' | 'plugin'
+  url?: string
+  plugin_id?: string
+  config?: Record<string, unknown>
   weight?: number
 }
 
@@ -111,4 +114,81 @@ export interface CacheStatus {
 export interface ClearCacheResult {
   status: string
   cleared: number
+}
+
+export interface PluginFieldOption {
+  label: string
+  value: string
+}
+
+export interface PluginField {
+  key: string
+  label: string
+  type: 'string' | 'number' | 'integer' | 'boolean' | 'select'
+  format?: string
+  required?: boolean
+  default?: string | number | boolean | null
+  description?: string
+  placeholder?: string
+  min?: number
+  max?: number
+  pattern?: string
+  options?: PluginFieldOption[]
+  secret?: boolean
+  rows?: number
+}
+
+export interface PluginLimits {
+  timeout_ms: number
+  memory_mb: number
+  max_http_response_bytes?: number
+  max_var_bytes?: number
+}
+
+export interface PluginView {
+  id: string
+  name: string
+  version: string
+  api_version: string
+  description?: string
+  runtime: string
+  extensions: string[]
+  permissions: string[]
+  allowed_host_fields?: string[]
+  allow_private_network_field?: string
+  config_fields: PluginField[]
+  target_fields: PluginField[]
+  secret_fields: string[]
+  secret_configured: Record<string, boolean>
+  limits: PluginLimits
+  config: Record<string, unknown>
+  member_usable: boolean
+  enabled: boolean
+  status: string
+  last_error?: string
+  tested_at?: string
+  installed_at: string
+  updated_at: string
+  config_revision: number
+}
+
+export interface AvailablePlugin {
+  id: string
+  name: string
+  version: string
+  description?: string
+  target_fields: PluginField[]
+}
+
+export interface PluginTestStep {
+  name: string
+  ok: boolean
+  message?: string
+  duration_ms: number
+}
+
+export interface PluginTestResult {
+  ok: boolean
+  steps: PluginTestStep[]
+  tested_at?: string
 }

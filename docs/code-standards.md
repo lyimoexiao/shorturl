@@ -20,11 +20,13 @@
 ### 2.1 分包边界
 
 - `cmd/server` 只做依赖装配和启动。
-- `internal/httpapi` 按职责拆文件：认证、短链、目标探测配置、用户、API Key、会话、缓存、统计与设置。
+- `internal/httpapi` 按职责拆文件：认证、短链、目标探测配置、用户、API Key、会话、缓存、统计、设置与插件管理 API；只负责编排参数、权限和响应，不在其中写具体插件特判。
 - `internal/store` 负责数据库连接、迁移、初始化和清理，不依赖 HTTP。
-- `internal/balancer` 只负责选择目标和健康探测；不要在其中读写数据库。
+- `internal/plugin` 负责 Manifest 与插件包校验、密钥加解密、宿主 HTTP、Extism/WASM 运行时、解析缓存与插件生命周期；可以依赖 model/store/cache，不依赖 HTTP 层。
+- `internal/balancer` 只负责选择目标和健康探测；不直接导入 `internal/plugin`，通过抽象目标和 `TargetURLResolver` 回调解析插件探测地址；不要在其中读写数据库。
 - `internal/cache` 只负责 TTL 缓存和统计；调用方负责缓存键与失效。
 - `internal/model` 只放数据模型、JSON 标签和 GORM 标签。
+- OpenList 等具体插件实现与构建脚本只能位于独立插件仓库 `lyimoexiao/shorturl-plugins`；不要复制进主仓库，也不要在 `internal/httpapi` 或 `internal/balancer` 写 OpenList 特判。
 - 新增业务逻辑优先留在已有包内，不随意创建无职责的新包或 `pkg/` 层。
 
 ### 2.2 数据访问与 ORM
@@ -43,6 +45,8 @@
 - 输入长度和范围必须有明确上限；短链目标、权重、探测间隔、状态码等复用 `internal/httpapi/targets.go` 中的常量。
 - 公开跳转 `GET /{code}` 不走后台 API 认证；后台接口使用 `requireAuth` 和管理员检查。
 - 不信任客户端传入的角色、owner、用户 ID 或审计字段。
+- 插件管理 API 仅管理员可用；`GET /api/plugins/available` 对已登录用户开放，成员只能看到已启用且 `member_usable = true` 的插件。创建/更新短链时必须在服务端再次校验插件启用状态、配置完整性、成员可用权限和目标字段 Schema，不能只靠前端隐藏。
+- 插件包上传限制请求体为 32 MiB 加 1 MiB 开销；ZIP 最大 32 MiB、最多 32 个非目录条目，只允许顶层文件，拒绝路径穿越、反斜杠和重复条目；Manifest 最大 512 KiB，WASM 最大 24 MiB，入口必须符合 WASM magic 与可选 SHA-256。
 
 ### 2.4 安全
 
@@ -53,6 +57,10 @@
 - 成员只能修改自己的短链和 API Key；更新/删除时必须带 `owner_id` 条件。
 - 不能删除自己、不能停用/降级最后一个有效管理员。
 - 日志、文档、测试输出中不要暴露真实密码、Cookie 或 API Key。
+- 插件密钥使用 AES-256-GCM 保存于 `PluginSecret`，密文带 `v1:` 版本前缀；主密钥来自 `SHORTURL_SECRET_KEY`，未配置时使用 `DATA_DIR/secret.key`（权限 `0600`）。密钥不得出现在 `PluginView.Config`、审计详情、访问记录、测试结果或日志中；管理 API 只返回 `secret_configured` 状态。
+- 插件配置更新时密钥字段留空表示保持当前值；已配置的非必填密钥允许显式清除；已配置的必填密钥不要求重复输入。服务端只接受 Manifest 声明的字段，拒绝未知字段和把非密钥字段当密钥清除。
+- 插件出站请求必须通过 `shorturl_http` 宿主能力：只允许 `GET`、`POST`、`HEAD`，受 Manifest 的 `allowed_hosts` / `allowed_host_fields` 约束；连接前解析并校验目标 IP，默认拒绝 loopback、私网、CGNAT、组播、未指定和特殊用途地址，只有显式开启内网配置字段时才允许受信私网/loopback，link-local 与云元数据地址始终拒绝；不跟随重定向、不转发 Cookie、不读取 `Set-Cookie`，并受请求体、响应体、请求头数量和单次超时限制。
+- 插件返回的 `target_url` 必须由宿主再次校验为 `http`/`https`、有 Host、无凭据；访问记录对 query 值统一脱敏为 `***`，上游错误不得原样返回给访问者，公开跳转统一返回 503 通用文案。
 
 ### 2.5 审计与副作用
 
@@ -60,6 +68,9 @@
 - 短链创建、更新、删除后必须同步：
   - 失效 `link:<code>` 缓存（改短码时旧短码和新短码都要失效）。
   - 重置 balancer 中对应短码的计数和健康状态。
+- 插件安装、升级、配置更新、启用、停用、测试、清缓存和删除都必须写审计；配置审计只记录变更字段名、清除密钥字段名和 `member_usable`，不记录字段值或密钥；测试审计只记录脱敏后的步骤结果。
+- 插件配置变更、升级、停用、清缓存和删除后必须关闭对应插件运行时并删除该插件的 `target:resolve:` 缓存；启用前必须校验配置并成功加载运行时；上述管理操作均重置 balancer 状态。
+- 短链更新/删除时清理插件解析缓存；全局清缓存必须同时清空短链缓存、插件解析缓存、所有插件运行时和 balancer 健康状态。
 - 删除用户后清理其短链对应缓存和 balancer 状态。
 - 设置修改、缓存清除、API Key 撤销/删除、会话强制注销、登录/退出都应留下审计记录。
 
@@ -67,6 +78,8 @@
 
 - 不在持有互斥锁时执行网络请求、通道阻塞或其他可能长时间等待的调用。
 - balancer 并发探测后统一写入健康状态；缓存和统计更新必须互斥保护。
+- 插件解析缓存键为 `target:resolve:<plugin_id>:<version>:<config_revision>:<sha256>`；摘要包含目标配置，仅当插件声明 `request.read` 权限时才包含请求上下文。相同缓存键的并发未命中由 `singleflight` 合并，只缓存通过 URL 校验的成功结果，TTL 限制在 0–3600 秒（默认 60 秒）。
+- 每个插件运行时的 WASM 调用通过实例互斥锁串行化；加载、替换和关闭运行时不得在持有服务锁时执行 WASM 或网络请求，缓存清理需覆盖对应前缀并正确处理统计。
 - 修改并发逻辑后运行 `go test -race ./...`。
 - 缓存 TTL 和容量行为明确；`Clear` 后统计计数重置符合管理页面预期。
 
@@ -86,6 +99,7 @@
 - 使用 `ref` / `computed` 最小化状态，派生数据用 `computed`，不重复存储。
 - 明确标注 props、emits 和复杂类型；避免 `any`，错误处理优先使用结构化错误类型或已有模式。
 - 保持单文件职责清晰：短链表单、规则编辑器、分页器已经拆分，不要重新合并成大组件。
+- 插件 Schema 字段模型、动态校验规则和 payload 转换集中在 `web/src/pluginFields.ts`，不要散落到页面或硬编码具体插件字段。
 - 组件文件顺序保持 `<script setup>` → `<template>` → `<style>`（当前全局样式集中由 `style.css` 管理）。
 
 ### 3.2 Element Plus 全局配置
@@ -144,6 +158,8 @@
 - 规则配置必须使用可视化编辑器（`RuleEditor.vue`），禁止用户直接编辑 JSON。
 - 动态目标列表使用 `el-row` / `el-col`、`el-space` 和图标按钮，保持标签对齐。
 - 数字输入使用 `el-input-number`，不要用自由文本让用户输入非法权重或间隔。
+- 插件配置与短链插件目标字段必须由 Manifest 的 `config_fields` / `target_fields` Schema 驱动：使用 `PluginFieldControl.vue` 映射 `el-input`、`el-input-number`、`el-switch`、`el-select`，校验规则由 `pluginFields.ts` 生成，禁止 JSON 文本框，也不在前端硬编码 OpenList 字段。
+- 插件密钥字段保存后不回显，初始输入为空；已配置状态用 `el-tag` 展示，已配置的非必填密钥可勾选清除。必填且已配置的密钥不要求重复输入；保存时留空保持原值，只有用户输入新值才更新。
 - 表单校验错误通过 `el-form-item` 呈现；业务级冲突可用 `ElMessage.warning`。
 
 ### 4.4 弹窗、抽屉与反馈
@@ -151,6 +167,7 @@
 - 新增短链、编辑短链：`el-drawer` 从右侧打开（`direction="rtl"`），不得改回居中弹窗。
 - 新增用户、编辑用户、新增 API Key：按钮触发 `el-dialog`，不要在页面内展开常驻表单。
 - 查看操作审计详情：操作列“查看详情”按钮打开 `el-dialog`。
+- 插件安装、升级：`el-dialog` + `el-upload`；插件配置：右侧 `el-drawer`；插件测试结果：`el-dialog` + 步骤表格；启用插件前用 `ElMessageBox.confirm` 展示权限清单；删除插件、清除插件缓存使用确认框。
 - 删除短链、删除用户、撤销/删除 API Key、清除缓存、强制注销会话：使用 `ElMessageBox.confirm`。
 - 操作成功/失败使用 `ElMessage`；不要用浏览器原生提示框。
 - 谨慎使用 `ElAlert`：
@@ -164,6 +181,7 @@
 - 每个管理列表表格必须接入 `TablePagination.vue`，支持总数、每页条数、页码和跳转。
 - 分页状态与数据量变化联动，数据刷新后回到第 1 页；空数据使用 `el-empty`。
 - 短链列表的启用/停用列使用 `el-switch`，带加载态和 `inline-prompt`，切换失败时回滚 UI 并提示。
+- 插件列表同样使用 `el-table` + `TablePagination` + `v-loading` + `el-empty`，操作列固定右侧；启用状态使用 `el-switch`，启用前确认权限清单。
 - 访问记录和操作审计的“序号”列必须按当前排序倒序显示：最新记录序号最大，分页切换后继续正确计算。
 - 长 URL、UA、Referer、详情等用 `show-overflow-tooltip` 或等价方式处理，不撑破表格布局。
 
@@ -215,6 +233,15 @@
 - 文案简洁直接，使用中文界面；日期使用 `zh-CN` 格式。
 - 页面调整以“无视觉冲突、对齐清晰、可扫描”为目标，不引入新的装饰性配色或与 Element Plus 冲突的圆角/阴影。
 
+### 4.10 插件管理
+
+- 路由 `/admin/plugins` 使用动态 `import()` 懒加载，只在管理员菜单显示；非管理员访问按权限重定向。
+- 页面列表展示插件名称、ID、版本、权限、状态、启用开关和最近测试时间，支持刷新、分页、安装、升级、配置、测试、清缓存和删除。
+- 插件安装后默认禁用；必须完成配置并通过加载校验后才能启用。启用前展示权限清单并让管理员确认；升级后若权限、主机限制或密钥字段定义变化，必须重新确认启用。
+- 插件配置 Drawer 由 `config_fields` 生成 `el-form`，密钥不回显且显示“已配置/未配置”；`member_usable` 开关明确说明普通成员是否可使用。测试弹窗展示 `test_connection` 的步骤、状态、耗时和脱敏说明。
+- 删除仅允许已禁用且未被短链引用的插件；服务端必须再次返回明确冲突错误，前端用 `ElMessage` 展示。清除插件缓存后关闭该插件运行时并清理解析缓存，页面反馈清除数量。
+- 任何插件错误都用 `ElMessage` 或表单校验展示，不把原始上游响应、JSON 配置或密钥渲染到表格单元格。
+
 ## 5. ESLint、TypeScript 与构建
 
 - 前端 ESLint 必须使用 `@antfu/eslint-config`，配置文件为 `web/eslint.config.mjs`。
@@ -229,11 +256,13 @@
   - `vendor-axios`
   - 其他 `vendor`
 - 不要把构建产物 `web/dist` 或依赖目录提交到 Git。
+- 主仓库保持 Go 1.23；官方 OpenList 插件模块使用 Go 1.24 以支持 `//go:wasmexport`，构建插件时需要 Go 1.24 或更高版本。插件仓库的 `plugin.wasm`、`dist/` 和 `*.zip` 不提交 Git。
 
 ## 6. Git、许可证与推送
 
 - 仓库已初始化 Git，远端 `origin` 指向 `https://github.com/lyimoexiao/shorturl.git`，默认分支 `main`。
 - 当前许可证为 MIT，见仓库根目录 `LICENSE`；不要删除或替换。
+- 官方插件仓库同样采用 MIT 许可证；Extism Go PDK 的 BSD-3-Clause 声明保留在 `licenses/extism-go-pdk-BSD-3-Clause.txt`，不要移除。
 - 提交必须使用全局 Git 配置：
 
 ```bash
@@ -252,6 +281,7 @@ git config --global user.email
 - 一个提交只包含一个目标；提交前检查 `git diff --check` 和 `git diff --cached --stat`。
 - 除用户明确要求只保留本地外，完成并验证后提交并推送到 `origin main`。
 - 推送前确认 `git status` 不含 `data/`、`.env`、`web/dist/`、`web/node_modules/`、临时文件或无关改动。
+- 官方插件仓库使用同一全局 Git 身份、单行 Conventional Commits 和 `main` 分支；推送前确认不包含 `plugin.wasm`、`dist/` 或临时 ZIP。
 
 ## 7. 验证与交付
 
@@ -263,6 +293,7 @@ git config --global user.email
 gofmt -w cmd/server internal
 go vet ./...
 go test ./...
+go test -race ./...
 ```
 
 修改前端：
@@ -272,6 +303,17 @@ cd web
 npm run lint
 npm run build
 ```
+
+修改插件宿主或官方插件时，还要在插件仓库运行：
+
+```bash
+cd <shorturl-plugins>/plugins/openlist
+go test ./internal/openlist
+./scripts/build.sh
+./scripts/package.sh
+```
+
+并使用临时 `DATA_DIR`、临时插件 ZIP 和本地假 OpenList 服务做端到端验证，至少覆盖：安装、配置密钥不回显、连接测试、启用、302 跳转 `raw_url`、解析缓存复用、401 自动重登重试、相对地址保留部署前缀、目录/空地址/非法 URL/上游失败、主备探测切换、自定义正常状态码、禁用/删除保护、审计操作者和访问日志脱敏。
 
 修改 UI 时增加实际浏览器验证：
 
@@ -291,6 +333,9 @@ npm run build
 
 - [ ] 变更只覆盖当前目标，没有混入无关重构。
 - [ ] 权限、资源归属、输入校验和错误状态正确。
+- [ ] 插件管理仅管理员可操作，成员可用由服务端校验，插件解析失败返回通用 503。
+- [ ] 插件密钥加密保存且不回显，配置变更、升级、启停、清缓存和删除同步失效运行时、解析缓存与 balancer 状态。
+- [ ] 插件出站 HTTP 经过域名白名单、SSRF 防护、无重定向和大小/超时限制；解析结果 URL 和访问日志已校验/脱敏。
 - [ ] 审计记录包含实际操作者和必要详情。
 - [ ] 缓存失效和 balancer 状态重置与写入操作同步。
 - [ ] 前端使用 Element Plus 表单、表格、分页、弹窗和抽屉规范。
@@ -298,8 +343,10 @@ npm run build
 - [ ] 固定左侧栏、无顶部 Header、标题只在主内容一次。
 - [ ] 短链表单仍是右侧 `el-drawer`，规则编辑器不是 JSON 文本框。
 - [ ] 操作审计显示用户、详情用弹窗、日志序号倒序。
+- [ ] 插件表单由 Schema 驱动，没有 JSON 文本编辑；启用确认、测试弹窗、密钥配置和删除保护符合 Element Plus 规范。
 - [ ] 亮暗主题、侧栏底部切换按钮和图表配色正常。
 - [ ] 没有滥用 `ElAlert`，没有原生弹窗。
-- [ ] `npm run lint`、`npm run build`、必要的 Go 检查通过。
+- [ ] `npm run lint`、`npm run build`、必要的 Go 检查（含 `go test -race ./...`）通过。
+- [ ] 官方 OpenList 插件单测、WASM 构建和 ZIP 打包通过。
 - [ ] 文档、README 与当前实现一致。
 - [ ] 提交只含预期文件，使用全局 Git 配置，提交信息为简短单行 Conventional Commit。

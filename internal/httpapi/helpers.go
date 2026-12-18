@@ -41,9 +41,15 @@ func toLinkResponse(link model.Link, serverURL string) linkResponse {
 		rules = []model.Rule{}
 	}
 	targets := linkTargets(link)
-	destinationURL := link.DestinationURL
-	if len(targets) > 0 {
-		destinationURL = targets[0].URL
+	destinationURL := ""
+	for _, target := range targets {
+		if target.Type == "url" && target.URL != "" {
+			destinationURL = target.URL
+			break
+		}
+	}
+	if len(targets) == 0 {
+		destinationURL = link.DestinationURL
 	}
 	routingMode := linkRoutingMode(link, len(targets))
 	return linkResponse{
