@@ -77,7 +77,7 @@ function ruleLabel(rule: Rule) {
       </el-dropdown>
     </div>
 
-    <el-empty v-if="!rules.length" description="暂未配置规则，所有访问将使用路由选择结果" :image-size="72" />
+    <el-empty v-if="!rules.length" description="暂未配置规则，所有访问将使用路由选择结果" :image-size="56" />
     <el-card v-for="(rule, index) in rules" :key="index" shadow="never" class="rule-card">
       <template #header>
         <div class="rule-card-header">

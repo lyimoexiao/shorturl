@@ -168,12 +168,14 @@ async function save() {
   <el-dialog :model-value="modelValue" :title="link ? '编辑短链' : '新建短链'" width="760px" destroy-on-close @update:model-value="emit('update:modelValue', $event)">
     <el-form ref="formRef" :model="form" :rules="rules" label-position="top">
       <el-form-item label="路由模式" prop="routing_mode">
-        <el-radio-group v-model="form.routing_mode" @change="handleRoutingModeChange">
-          <el-radio-button value="single">单目标</el-radio-button>
-          <el-radio-button value="round_robin">负载均衡</el-radio-button>
-          <el-radio-button value="failover">主备探测</el-radio-button>
-        </el-radio-group>
-        <el-text type="info" size="small" style="display: block; margin-top: 6px">{{ routingDescriptions[form.routing_mode] }}</el-text>
+        <div style="width: 100%">
+          <el-radio-group v-model="form.routing_mode" @change="handleRoutingModeChange">
+            <el-radio-button value="single">单目标</el-radio-button>
+            <el-radio-button value="round_robin">负载均衡</el-radio-button>
+            <el-radio-button value="failover">主备探测</el-radio-button>
+          </el-radio-group>
+          <el-text type="info" size="small" style="display: block; margin-top: 8px">{{ routingDescriptions[form.routing_mode] }}</el-text>
+        </div>
       </el-form-item>
 
       <el-card shadow="never" class="rule-card">
@@ -198,7 +200,7 @@ async function save() {
             </el-form-item>
           </el-col>
           <el-col v-if="form.routing_mode !== 'single'" :span="6">
-            <el-form-item label="顺序与操作">
+            <el-form-item label="操作">
               <el-space>
                 <el-button circle text :disabled="index === 0" :icon="ArrowUp" aria-label="上移目标" @click="moveTarget(index, -1)" />
                 <el-button circle text :disabled="index === visibleTargets.length - 1" :icon="ArrowDown" aria-label="下移目标" @click="moveTarget(index, 1)" />
@@ -207,16 +209,12 @@ async function save() {
             </el-form-item>
           </el-col>
         </el-row>
-        <el-row v-if="form.routing_mode === 'failover'" :gutter="16">
-          <el-col :span="12">
-            <el-form-item label="主备探测间隔（秒）" prop="probe_interval_seconds">
-              <el-input-number v-model="form.probe_interval_seconds" :min="1" :max="3600" controls-position="right" style="width: 100%" />
-            </el-form-item>
-          </el-col>
-          <el-col :span="12">
-            <el-alert type="info" :closable="false" show-icon title="按间隔探测目标 HTTP 状态，主目标不可用时自动切换到下一个健康目标" />
-          </el-col>
-        </el-row>
+        <el-form-item v-if="form.routing_mode === 'failover'" label="主备探测间隔（秒）" prop="probe_interval_seconds">
+          <div style="display: flex; align-items: center; gap: 12px; width: 100%">
+            <el-input-number v-model="form.probe_interval_seconds" :min="1" :max="3600" controls-position="right" style="width: 180px" />
+            <el-text type="info" size="small">探测失败时按顺序切换备用目标</el-text>
+          </div>
+        </el-form-item>
       </el-card>
 
       <el-row :gutter="16">
