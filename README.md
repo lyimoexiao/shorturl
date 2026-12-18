@@ -11,6 +11,7 @@ ShortURL 是一个基于 Go 和 Vue 3 的短链管理系统，默认使用 SQLit
 - 支持多用户、管理员和成员角色
 - 支持 Cookie 会话和 API Key 认证
 - 支持查看已登录会话和强制注销
+- 支持查看内存缓存命中状态并手动清除缓存
 - 支持操作审计、访问记录和基础统计
 - 支持访问记录、审计日志和登录会话的保留时间配置
 - 支持 MaxMind `.mmdb` 国家库
@@ -148,6 +149,8 @@ go run ./cmd/server
 - `GET /api/stats`
 - `GET /api/settings`
 - `PUT /api/settings`
+- `GET /api/cache`
+- `DELETE /api/cache`
 
 API Key 可以通过 `X-API-Key` 或 `Authorization: Bearer <key>` 传递。
 API Key 需先撤销再删除，未撤销的密钥调用删除接口会被拒绝。

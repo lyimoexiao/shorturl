@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { DataAnalysis, Key, Link, List, Monitor, Setting, SwitchButton, User } from '@element-plus/icons-vue'
+import { Coin, DataAnalysis, Key, Link, List, Monitor, Setting, SwitchButton, User } from '@element-plus/icons-vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import { useAdminStore } from '../stores/admin'
 import { useSessionStore } from '../stores/session'
 
-type MenuKey = 'overview' | 'links' | 'users' | 'keys' | 'access' | 'sessions' | 'audit' | 'settings'
+type MenuKey = 'overview' | 'links' | 'users' | 'keys' | 'access' | 'sessions' | 'audit' | 'cache' | 'settings'
 
 const session = useSessionStore()
 const admin = useAdminStore()
@@ -22,6 +22,7 @@ const menuTitle: Record<MenuKey, string> = {
   access: '访问记录',
   sessions: '登录会话',
   audit: '操作审计',
+  cache: '缓存管理',
   settings: '系统设置'
 }
 
@@ -67,6 +68,7 @@ watch(() => activeMenu.value, loadCurrentView)
         <template v-if="isAdmin">
           <el-menu-item index="users"><el-icon><User /></el-icon><span>用户管理</span></el-menu-item>
           <el-menu-item index="audit"><el-icon><List /></el-icon><span>操作审计</span></el-menu-item>
+          <el-menu-item index="cache"><el-icon><Coin /></el-icon><span>缓存管理</span></el-menu-item>
           <el-menu-item index="settings"><el-icon><Setting /></el-icon><span>系统设置</span></el-menu-item>
         </template>
       </el-menu>

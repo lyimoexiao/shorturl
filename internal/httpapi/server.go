@@ -75,6 +75,8 @@ func (s *Server) Routes() http.Handler {
 		api.With(s.requireAuth).Get("/stats", s.stats)
 		api.With(s.requireAuth).Get("/settings", s.settings)
 		api.With(s.requireAuth).Put("/settings", s.updateSettings)
+		api.With(s.requireAuth).Get("/cache", s.cacheStatus)
+		api.With(s.requireAuth).Delete("/cache", s.clearCache)
 	})
 	r.Get("/{code}", s.redirect)
 	return r

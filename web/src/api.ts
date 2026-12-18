@@ -62,3 +62,26 @@ export interface Session {
   expires_at: string
   current: boolean
 }
+
+export interface CacheEntryStatus {
+  key: string
+  expires_at: string
+  ttl_remaining_seconds: number
+}
+
+export interface CacheStatus {
+  ttl_seconds: number
+  entries: number
+  hits: number
+  misses: number
+  sets: number
+  deletes: number
+  expired: number
+  hit_rate: number
+  keys: CacheEntryStatus[]
+}
+
+export interface ClearCacheResult {
+  status: string
+  cleared: number
+}
