@@ -324,7 +324,7 @@ test_connection() -> JSON
 
 ## 7. 官方插件
 
-官方插件仓库：[`lyimoexiao/shorturl-plugins`](https://github.com/lyimoexiao/shorturl-plugins)，仓库采用 MIT；WASM 静态链接的 Extism Go PDK 使用 BSD-3-Clause，许可证文本随仓库 `licenses/extism-go-pdk-BSD-3-Clause.txt` 提供。所有插件均为独立实现，不与上游服务存在隶属、合作或背书关系；详细配置与行为见各插件 README 及 [开发文档](development.md)。
+官方插件仓库：[`lyimoexiao/shorturl-plugins`](https://github.com/lyimoexiao/shorturl-plugins)，仓库采用 MIT-NC；WASM 静态链接的 Extism Go PDK 使用 BSD-3-Clause，许可证文本随仓库 `licenses/extism-go-pdk-BSD-3-Clause.txt` 提供。所有插件均为独立实现，不与上游服务存在隶属、合作或背书关系；详细配置与行为见各插件 README 及 [开发文档](development.md)。
 
 | 插件 ID | 版本 | 扩展 | 能力摘要 |
 | --- | --- | --- | --- |

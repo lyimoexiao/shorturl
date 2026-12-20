@@ -115,4 +115,4 @@ docker run -d --name shorturl -p 8080:8080 \
 
 ## 许可证
 
-本项目采用 MIT 许可证，见 [LICENSE](LICENSE)。
+本项目采用 MIT-NC 许可证（仅限非商业用途），见 [LICENSE](LICENSE)。

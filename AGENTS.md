@@ -17,7 +17,7 @@
 - 管理后台入口：`/admin/`；API 前缀：`/api`；短链跳转：`/{code}`。
 - 默认存储：`data/shorturl.db`（含运行时 `settings` 表）；默认缓存：进程内 TTL + LRU 缓存。
 - 前端 Lint：`@antfu/eslint-config`；后端格式与检查：`gofmt`、`go vet`、`go test`。
-- 许可证：MIT，见 `LICENSE`。
+- 许可证：MIT-NC，见 `LICENSE`。
 - 远端：`origin`，分支：`main`。
 - 默认 Docker 镜像在构建期合并 GeoLite2-City（P3TERX `2026.12.16`）、GeoCN（`v26.4.19`）与 GeoLite2-ASN（P3TERX `2026.12.16`），中国大陆优先使用 GeoCN 并可精确到区县，同时提供 ASN、网络组织与 GeoCN 运营商；合并库只打包进 Docker 镜像，不提交 Git 或 Release 压缩包。
 - CI 位于 `.github/workflows/ci.yml`，推送 `v*` tag 触发 `.github/workflows/release.yml`，发布 GitHub Release（Linux/macOS `.tar.gz` 与 Windows `.zip`）并推送 `ghcr.io/lyimoexiao/shorturl` 多架构镜像。当前主仓库版本：`v0.0.3`。
