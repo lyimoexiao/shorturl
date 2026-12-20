@@ -1,5 +1,7 @@
 # ShortURL
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
 ShortURL 是一个基于 Go 与 Vue 3 的短链管理系统：默认使用 SQLite（WAL）与进程内 TTL + LRU 缓存，支持多用户、访问审计、GeoIP 地域分流、UA / Referer 规则、多目标负载均衡与受控 WASM 插件目标。
 
 ## 功能
@@ -115,4 +117,4 @@ docker run -d --name shorturl -p 8080:8080 \
 
 ## 许可证
 
-本项目采用 MIT-NC 许可证（仅限非商业用途），见 [LICENSE](LICENSE)。
+本项目采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)（SPDX：`LicenseRef-MITNC-1.0`）：基于 MIT 条款，但明确排除 Anthropic, PBC 及其关联方；完整定义与条款见 `LICENSE`。该许可证属于 source-available，并非 OSI 认可的开源许可证。

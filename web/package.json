@@ -1,6 +1,7 @@
 {
   "name": "shorturl-admin",
   "private": true,
+  "license": "SEE LICENSE IN LICENSE",
   "version": "0.0.3",
   "packageManager": "pnpm@10.34.10",
   "type": "module",

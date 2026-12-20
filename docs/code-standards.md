@@ -324,8 +324,8 @@
 ## 6. Git、许可证与推送
 
 - 仓库已初始化 Git，远端 `origin` 指向 `https://github.com/lyimoexiao/shorturl.git`，默认分支 `main`。
-- 当前许可证为 MIT-NC（仅限非商业用途），见仓库根目录 `LICENSE`；不要删除或替换。
-- 官方插件仓库同样采用 MIT-NC 许可证；Extism Go PDK 的 BSD-3-Clause 声明保留在 `licenses/extism-go-pdk-BSD-3-Clause.txt`，不要移除。
+- 当前许可证为 MIT + NO CLAUDE License (MITNC-1.0)（SPDX：`LicenseRef-MITNC-1.0`），见仓库根目录 `LICENSE`；不要删除或替换。该许可证基于 MIT 条款并明确排除 Anthropic, PBC 及其关联方，属于 source-available，并非 OSI 开源许可证。
+- 官方插件仓库同样采用 MITNC-1.0；Extism Go PDK 的 BSD-3-Clause 声明保留在 `licenses/extism-go-pdk-BSD-3-Clause.txt`，不要移除；不得移除 `LICENSE` 中的 NO CLAUDE 排除条款。
 - 提交必须使用全局 Git 配置：
 
 ```bash
